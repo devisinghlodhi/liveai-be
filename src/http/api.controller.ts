@@ -1,0 +1,71 @@
+import { Body, Controller, Delete, Get, NotFoundException, Param, Put } from '@nestjs/common';
+import { settingsPatchSchema, type SettingsPatch } from '@liveai/protocol';
+import { z } from 'zod';
+import { Public } from '../auth/local-token.js';
+import { LlmRegistry } from '../llm/llm.registry.js';
+import { LessonsRepository } from '../storage/lessons.repository.js';
+import { SettingsService } from '../storage/settings.service.js';
+import { UsageService } from '../storage/usage.service.js';
+
+const positionSchema = z.object({ scene: z.string().max(100).optional(), step: z.string().max(100).optional(), chunk: z.number().int().min(0).optional() });
+const idSchema = z.string().min(1).max(64);
+
+@Controller()
+export class ApiController {
+  constructor(
+    private readonly lessons: LessonsRepository,
+    private readonly settings: SettingsService,
+    private readonly llm: LlmRegistry,
+    private readonly usage: UsageService,
+  ) {}
+
+  @Public()
+  @Get('health')
+  health() {
+    return { ok: true, version: '0.1.0' };
+  }
+
+  @Get('lessons')
+  list() {
+    return this.lessons.list();
+  }
+
+  @Get('lessons/:id')
+  async get(@Param('id', { schema: idSchema }) id: string) {
+    const l = await this.lessons.get(id);
+    if (!l) throw new NotFoundException('Lesson not found');
+    return { lesson: this.lessons.summary(l), events: await this.lessons.events(id) };
+  }
+
+  @Delete('lessons/:id')
+  async remove(@Param('id', { schema: idSchema }) id: string) {
+    await this.lessons.delete(id);
+    return { ok: true };
+  }
+
+  @Put('lessons/:id/position')
+  async position(@Param('id', { schema: idSchema }) id: string, @Body({ schema: positionSchema }) body: z.infer<typeof positionSchema>) {
+    await this.lessons.update(id, { lastPosition: body });
+    return { ok: true };
+  }
+
+  @Get('settings')
+  getSettings() {
+    return this.settings.get();
+  }
+
+  @Put('settings')
+  saveSettings(@Body({ schema: settingsPatchSchema }) patch: SettingsPatch) {
+    return this.settings.update(patch);
+  }
+
+  @Get('providers/health')
+  providers() {
+    return this.llm.health();
+  }
+
+  @Get('usage')
+  recentUsage() {
+    return this.usage.recent();
+  }
+}

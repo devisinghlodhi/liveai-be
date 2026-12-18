@@ -1,0 +1,87 @@
+// SQLite for now (see docs/DECISIONS.md). Only types PostgreSQL also supports are used,
+// so switching is a provider + adapter change.
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  importFileExtension    = "js"
+  generatedFileExtension = "ts"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Lesson {
+  id            String        @id
+  title         String        @default("Untitled lesson")
+  /// generating | complete | incomplete | paused
+  status        String        @default("generating")
+  provider      String
+  model         String?
+  promptVersion String
+  language      String        @default("en")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  lastPosition  Json?
+  durationMs    Int?
+  events        LessonEvent[]
+  questions     Question[]
+}
+
+model LessonEvent {
+  lessonId  String
+  seq       Int
+  type      String
+  payload   Json
+  /// "main" or the aside id
+  branchId  String   @default("main")
+  createdAt DateTime @default(now())
+  lesson    Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@id([lessonId, seq])
+}
+
+model Question {
+  id         String   @id
+  lessonId   String?
+  position   Json?
+  transcript String
+  intent     String?
+  latencyMs  Int?
+  createdAt  DateTime @default(now())
+  lesson     Lesson?  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model LearnerProfile {
+  id            Int      @id @default(1)
+  level         String   @default("beginner")
+  language      String   @default("en-IN")
+  voice         String   @default("af_heart")
+  speed         Float    @default(1)
+  /// short "what the learner knows" summary
+  topicsCovered String   @default("")
+  updatedAt     DateTime @updatedAt
+}
+
+model Setting {
+  key   String @id
+  value Json
+}
+
+model UsageLog {
+  id           Int      @id @default(autoincrement())
+  provider     String
+  model        String?
+  kind         String   @default("lesson")
+  ttftMs       Int?
+  firstLineMs  Int?
+  totalMs      Int?
+  inputTokens  Int?
+  outputTokens Int?
+  promptChars  Int?
+  validLines   Int?
+  droppedLines Int?
+  error        String?
+  createdAt    DateTime @default(now())
+}
