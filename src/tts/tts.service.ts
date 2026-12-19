@@ -16,6 +16,21 @@ export interface Voice {
 interface TtsAdapter {
   synth(text: string, voice: string, speed: number, lang: string): Promise<{ audio: Buffer; type: string }>;
   voices(): Promise<Voice[]>;
+  /** A voice this engine knows: the saved voice may belong to another engine (af_heart is Kokoro's). */
+  voiceFor?(voice: string): string;
+}
+
+/** The message an API gives in its JSON error body, else just the status. */
+export async function apiError(name: string, res: Response): Promise<Error> {
+  let detail = '';
+  try {
+    const j = (await res.json()) as { detail?: { message?: string; status?: string } | string; error?: { message?: string } | string };
+    const d = j.detail ?? j.error;
+    detail = typeof d === 'string' ? d : (d?.message ?? '');
+  } catch {
+    /* not JSON */
+  }
+  return Object.assign(new Error(`${name} ${res.status}${detail ? `: ${detail}` : ''}`), { status: res.status });
 }
 
 /** Kokoro voice ids start with a language letter (af_heart = American English female, hf_alpha = Hindi female, ...). */
@@ -44,6 +59,8 @@ class KokoroAdapter implements TtsAdapter {
   }
 }
 
+const OPENAI_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
+
 class OpenAiTtsAdapter implements TtsAdapter {
   constructor(private readonly key: () => string) {}
   async synth(text: string, voice: string, speed: number) {
@@ -55,13 +72,33 @@ class OpenAiTtsAdapter implements TtsAdapter {
       body: JSON.stringify({ model: env.openaiTtsModel, input: text, voice: voice || 'alloy', speed, response_format: 'mp3' }),
       signal: AbortSignal.timeout(20_000),
     });
-    if (!res.ok) throw new Error(`openai tts ${res.status}`);
+    if (!res.ok) throw await apiError('openai tts', res);
     return { audio: Buffer.from(await res.arrayBuffer()), type: 'audio/mpeg' };
   }
   async voices() {
-    return ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'].map((v) => ({ id: v, name: v }));
+    return OPENAI_VOICES.map((v) => ({ id: v, name: v }));
+  }
+  voiceFor(voice: string) {
+    return OPENAI_VOICES.includes(voice) ? voice : 'alloy';
   }
 }
+
+/**
+ * ElevenLabs' standard voices, all multilingual (Hindi included). Offered when the key may not list voices:
+ * a restricted key without the voices_read permission can still speak.
+ */
+export const ELEVENLABS_DEFAULT_VOICES: Voice[] = [
+  { id: 'JBFqnCBsd6RMkjVDRZzb', name: 'George (warm, British)' },
+  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah (soft, American)' },
+  { id: 'FGY2WhTYpPnrIDTdsKH5', name: 'Laura (upbeat, American)' },
+  { id: 'IKne3meq5aSn9XLyUdCD', name: 'Charlie (natural, Australian)' },
+  { id: 'TX3LPaxmHKxFdv7VOQHJ', name: 'Liam (clear, American)' },
+  { id: 'Xb7hH8MSUJpSbSDYk0k2', name: 'Alice (confident, British)' },
+  { id: 'nPczCjzI2devNBz1zQrb', name: 'Brian (deep, American)' },
+  { id: 'onwK4e9ZLuTAKqWW03F9', name: 'Daniel (calm, British)' },
+  { id: 'pFZP5JQG7iQjIQuC4Bku', name: 'Lily (warm, British)' },
+  { id: 'cgSgspJ2msm6clMCkdW9', name: 'Jessica (bright, American)' },
+];
 
 class ElevenLabsAdapter implements TtsAdapter {
   constructor(private readonly key: () => string) {}
@@ -74,16 +111,22 @@ class ElevenLabsAdapter implements TtsAdapter {
       body: JSON.stringify({ text, model_id: 'eleven_multilingual_v2', voice_settings: { speed: Math.min(1.2, Math.max(0.7, speed)) } }),
       signal: AbortSignal.timeout(20_000),
     });
-    if (!res.ok) throw new Error(`elevenlabs ${res.status}`);
+    if (!res.ok) throw await apiError('elevenlabs', res);
     return { audio: Buffer.from(await res.arrayBuffer()), type: 'audio/mpeg' };
   }
+  /** The account's voices; the standard ones if the key may not list them. */
   async voices() {
     const key = this.key();
-    if (!key) return [];
+    if (!key) return ELEVENLABS_DEFAULT_VOICES;
     const res = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`elevenlabs ${res.status}`);
+    if (res.status === 401 || res.status === 403) return ELEVENLABS_DEFAULT_VOICES;
+    if (!res.ok) throw await apiError('elevenlabs', res);
     const j = (await res.json()) as { voices: { voice_id: string; name: string }[] };
     return j.voices.map((v) => ({ id: v.voice_id, name: v.name }));
+  }
+  /** ElevenLabs voice ids are 20 letters and digits; anything else (a Kokoro or OpenAI name) gets George. */
+  voiceFor(voice: string) {
+    return /^[A-Za-z0-9]{20}$/.test(voice) ? voice : ELEVENLABS_DEFAULT_VOICES[0].id;
   }
 }
 
@@ -111,6 +154,8 @@ export class TtsService {
 
   synth(req: TtsRequest & { provider: TtsProviderId; voice: string }): Promise<{ audio: Buffer; type: string; cached: boolean }> {
     const speed = req.speed ?? 1;
+    const fix = this.adapters[req.provider]?.voiceFor;
+    if (fix) req = { ...req, voice: fix.call(this.adapters[req.provider], req.voice) };
     const k = this.key(req.provider, req.voice, speed, req.text);
     const existing = this.inflight.get(k); // two tabs asking for the same chunk share one request
     if (existing) return existing;

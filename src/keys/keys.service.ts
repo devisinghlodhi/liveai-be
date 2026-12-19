@@ -7,6 +7,8 @@ import { ApiKeysService } from '../storage/api-keys.service.js';
 export interface KeyCheck {
   ok: boolean;
   detail?: string;
+  /** the key works, with a limit worth knowing (a restricted key) */
+  warning?: boolean;
 }
 
 /** Checks that a saved key works, with the cheapest call each service offers (listing models or voices). */
@@ -29,9 +31,9 @@ export class KeysService {
         case 'gemini':
           return this.fromHealth(await this.llm.get('gemini').health());
         case 'openai':
-          return this.fromStatus(await fetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) }));
+          return this.fromResponse(await fetch('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) }));
         case 'elevenlabs':
-          return this.fromStatus(await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, signal: AbortSignal.timeout(8000) }));
+          return this.fromResponse(await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, signal: AbortSignal.timeout(8000) }), 'elevenlabs');
       }
     } catch (e) {
       return { ok: false, detail: (e as Error).message };
@@ -46,10 +48,21 @@ export class KeysService {
     return { ok: h.ok, detail: h.ok ? 'The key works' : h.detail };
   }
 
-  private fromStatus(res: Response): KeyCheck {
+  private async fromResponse(res: Response, service?: 'elevenlabs'): Promise<KeyCheck> {
     if (res.ok) return { ok: true, detail: 'The key works' };
-    if (res.status === 401 || res.status === 403) return { ok: false, detail: `The key was refused (${res.status})` };
-    if (res.status === 429) return { ok: false, detail: 'The key works but is rate limited or out of credit (429)' };
-    return { ok: false, detail: `Unexpected answer (${res.status})` };
+    const body = (await res.json().catch(() => ({}))) as { detail?: { status?: string; message?: string } | string; error?: { message?: string } };
+    const d = typeof body.detail === 'object' ? body.detail : undefined;
+    const message = d?.message ?? (typeof body.detail === 'string' ? body.detail : body.error?.message);
+    // ElevenLabs: a restricted key is genuine (a wrong key answers invalid_api_key) and can still speak
+    if (service === 'elevenlabs' && d?.status === 'missing_permissions') {
+      return {
+        ok: true,
+        warning: true,
+        detail: 'The key works for speech, but it may not list your voices, so the standard ElevenLabs voices are offered. To pick your own voices, turn on Voices: Read for this key in ElevenLabs.',
+      };
+    }
+    if (res.status === 401 || res.status === 403) return { ok: false, detail: `The key was refused (${res.status})${message ? `: ${message}` : ''}` };
+    if (res.status === 429) return { ok: false, detail: `Rate limited or out of credit (429)${message ? `: ${message}` : ''}` };
+    return { ok: false, detail: `Unexpected answer (${res.status})${message ? `: ${message}` : ''}` };
   }
 }
