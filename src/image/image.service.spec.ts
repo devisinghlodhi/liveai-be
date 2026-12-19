@@ -1,10 +1,116 @@
-import { describe, expect, it } from 'vitest';
-import { subjectWords } from './image.service.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// the service keeps its files under DATA_DIR: point it at a temporary folder before it loads
+process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'images-spec-'));
+type Mod = typeof import('./image.service.js');
+let mod: Mod;
+beforeAll(async () => {
+  mod = await import('./image.service.js');
+});
+
+const info = (title: string, extra: Record<string, unknown> = {}) => ({
+  title: `File:${title}.jpg`,
+  imageinfo: [
+    {
+      thumburl: `https://upload.example/${encodeURIComponent(title)}.jpg`,
+      width: 1600,
+      height: 1000,
+      mime: 'image/jpeg',
+      descriptionurl: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(title)}.jpg`,
+      extmetadata: { LicenseShortName: { value: 'CC BY-SA 4.0' }, Artist: { value: 'Someone' } },
+      ...extra,
+    },
+  ],
+});
+
+/** A fake Wikipedia and Commons: routes by host and the parameters the service sends. */
+function fakeWeb(opts: { article?: Record<string, unknown> | null; lead?: string; depicts?: string[]; search?: Record<string, string[]>; busy?: boolean }) {
+  const calls: string[] = [];
+  const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  vi.stubGlobal('fetch', async (input: URL | string) => {
+    const url = new URL(String(input));
+    const p = url.searchParams;
+    calls.push(`${url.host} ${p.get('titles') ?? p.get('gsrsearch') ?? url.pathname}`);
+    if (url.host === 'upload.example') return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/jpeg' } });
+    if (opts.busy) return json({ error: { code: 'cirrussearch-too-busy-error' } });
+    if (url.host === 'en.wikipedia.org') return json({ query: { pages: opts.article ? [opts.article] : [{ title: p.get('titles'), missing: true }] } });
+    if (p.get('titles')) return json({ query: { pages: opts.lead ? [info(opts.lead)] : [] } });
+    const search = p.get('gsrsearch') ?? '';
+    if (search.startsWith('haswbstatement')) return json({ query: { pages: (opts.depicts ?? []).map((t, i) => ({ ...info(t), index: i + 1 })) } });
+    const hits = Object.entries(opts.search ?? {}).find(([k]) => search.includes(k))?.[1] ?? [];
+    return json({ query: { pages: hits.map((t, i) => ({ ...info(t), index: i + 1 })) } });
+  });
+  return calls;
+}
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('subjectWords', () => {
   it('keeps what a picture is of, not how it looks', () => {
-    expect(subjectWords('whole round pizza top view')).toEqual(['pizza']);
-    expect(subjectWords('Taj Mahal, Agra')).toEqual(['taj', 'mahal', 'agra']);
-    expect(subjectWords('diagram of the human heart')).toEqual(['human', 'heart']);
+    expect(mod.subjectWords('whole round pizza top view')).toEqual(['pizza']);
+    expect(mod.subjectWords('Taj Mahal, Agra')).toEqual(['taj', 'mahal', 'agra']);
+    expect(mod.subjectWords('diagram of the human heart')).toEqual(['human', 'heart']);
+  });
+});
+
+describe('ImageService', () => {
+  it('uses the picture Wikipedia chose for the subject', async () => {
+    fakeWeb({ article: { title: 'Steam locomotive', pageprops: { page_image_free: 'Mallard.jpg', wikibase_item: 'Q171043' } }, lead: 'Mallard' });
+    const img = await new mod.ImageService().resolve('steam locomotive india', 'Steam locomotive');
+    expect(img?.title).toBe('Mallard');
+  });
+
+  it('skips an unsuitable lead picture and takes one tagged as depicting the subject', async () => {
+    fakeWeb({ article: { title: 'Human brain', pageprops: { page_image_free: 'Brain autopsy lateral view.jpg', wikibase_item: 'Q492038' } }, lead: 'Brain autopsy lateral view', depicts: ['Human brain illustration'] });
+    const img = await new mod.ImageService().resolve('human brain', 'Human brain');
+    expect(img?.title).toBe('Human brain illustration');
+  });
+
+  it('rejects a keyword match that shares only a few words (a motorcycle for a steam locomotive)', async () => {
+    fakeWeb({ search: { railway: ['Early Indian motorcycle at Quail Motorcycle Gathering 2015'] } });
+    const img = await new mod.ImageService().resolve('early indian railway steam locomotive 19th century');
+    expect(img).toBeNull();
+  });
+
+  it('keeps a keyword match that names most of the subject', async () => {
+    fakeWeb({ search: { pizza: ['Vegetarian Pizza'] } });
+    expect((await new mod.ImageService().resolve('whole round pizza top view'))?.title).toBe('Vegetarian Pizza');
+  });
+
+  it('never uses a picture flagged as wrong for that subject again', async () => {
+    fakeWeb({ article: { title: 'Western honey bee', pageprops: { page_image_free: 'Bee A.jpg', wikibase_item: 'Q30034' } }, lead: 'Bee A', depicts: ['Bee A', 'Bee B'] });
+    const service = new mod.ImageService();
+    const first = await service.resolve('honey bee', 'Western honey bee');
+    expect(first?.title).toBe('Bee A');
+    const next = await service.report('honey bee', 'Western honey bee', first!.source);
+    expect(next?.title).toBe('Bee B');
+    expect((await service.resolve('honey bee', 'Western honey bee'))?.title).toBe('Bee B');
+  });
+
+  it('does not remember a failed search as "no picture"', async () => {
+    fakeWeb({ busy: true });
+    const service = new mod.ImageService();
+    expect(await service.resolve('qutub minar', 'Qutub Minar')).toBeNull();
+    const calls = fakeWeb({ article: { title: 'Qutb Minar', pageprops: { page_image_free: 'Qutb.jpg' } }, lead: 'Qutb' });
+    expect((await service.resolve('qutub minar', 'Qutub Minar'))?.title).toBe('Qutb');
+    expect(calls.length).toBeGreaterThan(0);
+  });
+});
+
+describe('ImageService and rate limits', () => {
+  it('stops asking after a 429 and does not remember it as "no picture"', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', async () => {
+      calls++;
+      return new Response('slow down', { status: 429, headers: { 'retry-after': '30' } });
+    });
+    const service = new mod.ImageService();
+    expect(await service.resolve('red fort', 'Red Fort')).toBeNull();
+    const after = calls;
+    expect(await service.resolve('gateway of india', 'Gateway of India')).toBeNull();
+    expect(calls).toBe(after); // cooling down: nothing sent
   });
 });

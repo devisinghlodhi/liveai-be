@@ -1,19 +1,28 @@
-import { Controller, Get, NotFoundException, Param, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Res } from '@nestjs/common';
 import { z } from 'zod';
 import type { Response } from 'express';
 import { Public } from '../auth/local-token.js';
 import { IMAGE_FILE_RE, ImageService } from './image.service.js';
 
 const query = z.string().trim().min(2).max(120);
+const subject = query.optional();
+const reportBody = z.object({ q: query, subject, source: z.string().trim().min(5).max(500) });
 
 @Controller('images')
 export class ImageController {
   constructor(private readonly images: ImageService) {}
 
-  /** A picture for a board search phrase, or { image: null } when none suitable was found. */
+  /** A picture for a board subject and search phrase, or { image: null } when none suitable was found. */
   @Get('resolve')
-  async resolve(@Query('q', { schema: query }) q: string) {
-    return { image: await this.images.resolve(q) };
+  async resolve(@Query('q', { schema: query }) q: string, @Query('subject', { schema: subject }) s?: string) {
+    return { image: await this.images.resolve(q, s || undefined) };
+  }
+
+  /** The learner flags a picture as wrong for this subject: it is never used for it again; answers the next best. */
+  @Post('report')
+  @HttpCode(200)
+  async report(@Body({ schema: reportBody }) body: z.infer<typeof reportBody>) {
+    return { image: await this.images.report(body.q, body.subject, body.source) };
   }
 
   /**
