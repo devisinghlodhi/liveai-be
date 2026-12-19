@@ -15,7 +15,9 @@ export class TtsController {
   async speak(@Body({ schema: ttsRequest }) body: TtsRequest, @Res() res: Response) {
     const s = await this.settings.get();
     const provider = body.provider && body.provider !== 'browser' ? body.provider : s.ttsProvider;
-    const hindi = (body.lang ?? '').startsWith('hi') || /[ऀ-ॿ]/.test(body.text);
+    // romanized Hinglish (hi-Latn) is read by the English voice; Devanagari always by the Hindi voice
+    const lang = (body.lang ?? '').toLowerCase();
+    const hindi = (lang.startsWith('hi') && !lang.startsWith('hi-latn')) || /[ऀ-ॿ]/.test(body.text);
     const voice = body.voice || (hindi ? s.hindiVoice : s.voice);
     const out = await this.tts.synth({ ...body, provider: provider as TtsProviderId, voice });
     res.setHeader('content-type', out.type);

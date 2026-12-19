@@ -18,7 +18,8 @@ export class MockProvider implements LLMProvider {
     const user = req.messages[req.messages.length - 1]?.content ?? '';
     const kind = /^KIND: (\w+)/m.exec(user)?.[1] ?? 'lesson';
     const question = (/^QUESTION: (.*)$/m.exec(user)?.[1] ?? user).toLowerCase();
-    const hindi = /^LANGUAGE: Hindi/m.test(user);
+    // the mock has Hindi demos only; Hinglish uses them too
+    const hindi = /^LANGUAGE: Hin(di|glish)/m.test(user);
     if (/mock-fail/.test(question)) throw new LlmError('unavailable', 'mock provider failure (requested)');
     if (/mock-limit/.test(question)) throw new LlmError('usage_limit', 'Claude usage limit reached (mock)');
     if (kind === 'suggest' || kind === 'plan') {

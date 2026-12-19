@@ -42,6 +42,20 @@ export interface Profile {
 
 export type PromptKind = 'lesson' | 'followup' | 'continue';
 
+/**
+ * Hinglish: Hindi sentences with English technical and everyday words, as Indian teachers speak.
+ * Spoken text mixes Devanagari (for the Hindi voice) with English in Latin script; board text is all Roman.
+ */
+const HINGLISH_RULES = [
+  'LANGUAGE: Hinglish (lesson_start "language":"hi-Latn"): the mix of Hindi and English that Indian teachers speak in class.',
+  'Hindi grammar and flow, but keep in English every technical term (server, request, database, function, loop, API, variable) and the common English words Indians use anyway (process, step, example, simple, data, system, problem, fast, important, basically).',
+  'Never use pure or bookish Hindi for these ("संगणक", "प्रक्रिया", "आंकड़े", "चर" are wrong; "computer", "process", "data", "variable" are right). Sound like a friendly senior explaining, not a textbook.',
+  'TWO SCRIPTS:',
+  '- narration and say are SPOKEN: write the Hindi words in Devanagari and the English words in Latin script, e.g. "अब server एक request भेजता है, और database से data लाता है।"',
+  '- Everything SHOWN (lesson title, outline, scene titles, labels, bullets, notes, card text, check question, options, answer, explain, aside reasons, summary, next) is ROMAN Hinglish, no Devanagari, e.g. "Server request kaise handle karta hai", "Cache kyun zaroori hai".',
+  '- Never copy narration into a shown field: a note, callout or bullet gets its own short Roman text, e.g. narration "अब server database से data माँगता है" -> note "Server database se data maangta hai".',
+].join('\n');
+
 @Injectable()
 export class PromptBuilder {
   private readonly log = new Logger('Prompt');
@@ -81,7 +95,13 @@ export class PromptBuilder {
   private planHeader(r: CourseRequest) {
     const lang = teachingLanguage(r.language);
     return [
-      `LANGUAGE: ${lang.promptName} (course_start "language":"${lang.code.slice(0, 2)}")${lang.code.startsWith('hi') ? '. Hindi in Devanagari script; technical terms stay in English.' : ''}`,
+      `LANGUAGE: ${lang.promptName} (course_start "language":"${lang.family === 'hinglish' ? 'hi-Latn' : lang.code.slice(0, 2)}")${
+        lang.family === 'hi'
+          ? '. Hindi in Devanagari script; technical terms stay in English.'
+          : lang.family === 'hinglish'
+            ? '. Hinglish in Roman (Latin) script, the way Indian teachers write it: Hindi grammar, every technical term and common English word in English, e.g. "Python mein variables kaise kaam karte hain". No Devanagari.'
+            : ''
+      }`,
       `TOPIC: ${r.topic}`,
       r.goal ? `GOAL: ${r.goal}` : '',
       r.focus.length ? `FOCUS AREAS: ${r.focus.join(', ')}` : '',
@@ -183,7 +203,8 @@ export class PromptBuilder {
   /** An explicit, per-request language instruction: the most reliable way to get the right language. */
   languageBlock(language: string) {
     const lang = teachingLanguage(language);
-    if (lang.code.startsWith('hi'))
+    if (lang.family === 'hinglish') return HINGLISH_RULES;
+    if (lang.family === 'hi')
       return [
         'LANGUAGE: Hindi (lesson_start "language":"hi").',
         'Write narration, say, titles, outline, labels, bullets, notes, check questions, explanations, aside reasons, summary and next topics in simple spoken Hindi, in Devanagari script.',
