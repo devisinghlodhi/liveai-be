@@ -1,4 +1,5 @@
 import { Global, Module } from '@nestjs/common';
+import { CoursesRepository } from './courses.repository.js';
 import { LessonsRepository } from './lessons.repository.js';
 import { PrismaService } from './prisma.service.js';
 import { SettingsService } from './settings.service.js';
@@ -6,7 +7,7 @@ import { UsageService } from './usage.service.js';
 
 @Global()
 @Module({
-  providers: [PrismaService, LessonsRepository, SettingsService, UsageService],
-  exports: [PrismaService, LessonsRepository, SettingsService, UsageService],
+  providers: [PrismaService, LessonsRepository, CoursesRepository, SettingsService, UsageService],
+  exports: [PrismaService, LessonsRepository, CoursesRepository, SettingsService, UsageService],
 })
 export class StorageModule {}

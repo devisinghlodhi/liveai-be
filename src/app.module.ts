@@ -2,6 +2,8 @@ import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
 import { APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
 import { LocalTokenGuard } from './auth/local-token.js';
+import { CourseController } from './course/course.controller.js';
+import { CourseService } from './course/course.service.js';
 import { ApiController } from './http/api.controller.js';
 import { LessonService } from './lesson/lesson.service.js';
 import { SessionService } from './lesson/session.service.js';
@@ -27,7 +29,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     StorageModule,
   ],
-  controllers: [ApiController, TtsController, SttController],
+  controllers: [ApiController, CourseController, TtsController, SttController],
   providers: [
     { provide: APP_GUARD, useClass: LocalTokenGuard },
     { provide: APP_PIPE, useClass: StandardSchemaValidationPipe },
@@ -35,6 +37,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PromptBuilder,
     SessionService,
     LessonService,
+    CourseService,
     TtsService,
     TutorGateway,
   ],

@@ -21,7 +21,7 @@ import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
 import { SessionService, type Generation, type TutorSession } from './session.service.js';
 
-interface RunResult {
+export interface RunResult {
   intent: IntentKind | null;
   ended: boolean;
   events: number;
@@ -100,6 +100,27 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     s.sink.status({ state: 'thinking', lessonId: id, provider: provider.id, model: lessonModel, requestId });
     const user = this.prompts.newLesson(question, await this.settings.profile());
     await this.generate(s, { lessonId: id, kind: 'lesson', provider, model: lessonModel, user, route: () => ({ lessonId: id, processor: new StreamProcessor({ lessonId: id, expect: 'lesson', log: this.plog(id) }) }) });
+  }
+
+  /** Create the lesson row for a course class, before its generation starts (so the class can link to it). */
+  async createClassLesson(o: { lessonId: string; courseId: string; title: string; language: string }) {
+    const { provider, lessonModel } = await this.llm.current();
+    await this.lessons.create({ id: o.lessonId, provider: provider.id, model: lessonModel ?? null, promptVersion: PROMPT_VERSION, language: o.language, title: o.title.slice(0, 120), kind: 'class', courseId: o.courseId });
+  }
+
+  /** Generate a course class: a normal lesson with a course-aware prompt. Resolves when generation ends. */
+  async runClass(s: TutorSession, o: { lessonId: string; user: string }): Promise<RunResult> {
+    const { provider, lessonModel } = await this.llm.current();
+    s.lessonId = o.lessonId;
+    s.sink.status({ state: 'thinking', lessonId: o.lessonId, provider: provider.id, model: lessonModel });
+    return this.generate(s, {
+      lessonId: o.lessonId,
+      kind: 'class',
+      provider,
+      model: lessonModel,
+      user: o.user,
+      route: () => ({ lessonId: o.lessonId, processor: new StreamProcessor({ lessonId: o.lessonId, expect: 'lesson', log: this.plog(o.lessonId) }) }),
+    });
   }
 
   /** Follow-up question: the first (intent) line decides where the answer goes. */
@@ -392,7 +413,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     return { intent, ended, events: emitted, error, aborted };
   }
 
-  private toServerError(e: LlmError, provider: string, lessonId: string, partial: boolean): ServerError {
+  toServerError(e: LlmError, provider: string, lessonId: string, partial: boolean): ServerError {
     switch (e.code) {
       case 'usage_limit':
         return { code: 'usage_limit', message: 'Claude usage limit reached; switch provider or wait.', retryable: true, action: 'switch_provider', lessonId };

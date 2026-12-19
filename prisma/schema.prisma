@@ -25,6 +25,11 @@ model Lesson {
   updatedAt     DateTime      @updatedAt
   lastPosition  Json?
   durationMs    Int?
+  /// quick | class
+  kind          String        @default("quick")
+  /// set for course classes; deleting the course deletes its lessons
+  courseId      String?
+  course        Course?       @relation(fields: [courseId], references: [id], onDelete: Cascade)
   events        LessonEvent[]
   questions     Question[]
 }
@@ -84,4 +89,78 @@ model UsageLog {
   droppedLines Int?
   error        String?
   createdAt    DateTime @default(now())
+}
+
+/// A plan-based course: sections of classes. Each class becomes a Lesson when first opened.
+model Course {
+  id            String          @id
+  title         String
+  topic         String
+  description   String          @default("")
+  goal          String?
+  knownAlready  String?
+  focus         Json            
+  level         String
+  /// essentials | proficient | expert
+  depth         String
+  /// short | standard | long
+  classLength   String
+  practice      Boolean         @default(true)
+  language      String
+  /// planning | ready | failed | refused
+  status        String          @default("planning")
+  skipped       Json            
+  reason        String?
+  note          String?
+  provider      String
+  model         String?
+  promptVersion String
+  lastClassId   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  sections      CourseSection[]
+  classes       CourseClass[]
+  lessons       Lesson[]
+}
+
+model CourseSection {
+  id         String
+  courseId   String
+  order      Int
+  title      String
+  summary    String @default("")
+  objectives Json   
+  /// key topics the section's classes cover
+  topics     Json?
+  /// time budget in minutes (0 for sections planned before budgets existed)
+  minutes    Int    @default(0)
+  /// planned | planning | ready | failed: classes are written when the learner reaches the section
+  status     String @default("planned")
+  course     Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, id])
+}
+
+model CourseClass {
+  id          String
+  courseId    String
+  sectionId   String
+  /// global order across the course
+  order       Int
+  /// lesson | review | project
+  kind        String    @default("lesson")
+  title       String
+  objectives  Json      
+  concepts    Json      
+  prereq      Json      
+  minutes     Int
+  /// the generated lesson (null until the class is first opened)
+  lessonId    String?
+  /// lesson_end summary, copied when the class is completed (context for later classes)
+  summary     Json?
+  removed     Boolean   @default(false)
+  completedAt DateTime?
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, id])
 }

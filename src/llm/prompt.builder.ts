@@ -2,11 +2,36 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import { fixtures } from '@liveai/fixtures';
-import { buildTimeline, componentCatalog, teachingLanguage, protocolCheatSheet, stripCues, summarizeStep, type LessonEvent, type PlayerPosition } from '@liveai/protocol';
+import {
+  buildTimeline,
+  componentCatalog,
+  DEPTH_SIZING,
+  LENGTH_SIZING,
+  teachingLanguage,
+  protocolCheatSheet,
+  stripCues,
+  summarizeStep,
+  type ClassKind,
+  type ClassLength,
+  type CourseDepth,
+  type CourseRequest,
+  type LessonEvent,
+  type PlayerPosition,
+} from '@liveai/protocol';
 import { env } from '../config/env.js';
 
 /** Bump when the teacher prompt changes; stored with each lesson. */
 export const PROMPT_VERSION = 'teacher-v2';
+/** Bump when the planner prompt changes; stored with each course. */
+export const PLANNER_VERSION = 'planner-v2';
+
+/** What a class prompt needs to know about its course. */
+export interface ClassContext {
+  course: { title: string; topic: string; depth: CourseDepth; level: string; goal: string | null; focus: string[]; classLength: ClassLength; language: string };
+  cls: { id: string; title: string; kind: ClassKind; objectives: string[]; concepts: string[]; number: number; total: number; sectionTitle: string; sectionNumber: number };
+  covered: { title: string; objectives: string[]; concepts: string[]; summary: string[] | null; completed: boolean }[];
+  next: { title: string }[];
+}
 
 export interface Profile {
   level: string;
@@ -29,6 +54,130 @@ export class PromptBuilder {
     const examples = [fixtures.dns, fixtures['binary-search']].map((f) => `Question: "Explain ${f.title}"\n${f.ndjson.trim()}`).join('\n\n');
     this.systemCache = template.replace('{{CATALOG}}', componentCatalog()).replace('{{CHEATSHEET}}', protocolCheatSheet()).replace('{{EXAMPLES}}', examples);
     return this.systemCache;
+  }
+
+  private plannerCache: string | null = null;
+
+  /** Planner system prompt (course plans). */
+  plannerSystem(): string {
+    this.plannerCache ??= readFileSync(join(import.meta.dirname, 'prompts', 'planner.md'), 'utf8');
+    return this.plannerCache;
+  }
+
+  /** Small system prompt for wizard focus suggestions. */
+  suggestSystem(): string {
+    return [
+      'You help a learner set up a course. Given a topic, suggest 3 to 6 focus areas they might care about, and the level most people start at.',
+      'Answer with ONE JSON object on one line and nothing else:',
+      '{"suggestions":[{"label":"2-4 words","why":"one short sentence"}],"recommendedLevel":"beginner|intermediate|expert"}',
+      'If the topic is too vague to plan a course ("everything", "stuff") or harmful, answer {"suggestions":[],"clarify":"one short, friendly question or reason"} instead.',
+    ].join('\n');
+  }
+
+  suggest(topic: string, language: string): string {
+    return ['KIND: suggest', this.languageBlock(language).split('\n')[0].replace(/ \(lesson_start[^)]*\)/, ''), `TOPIC: ${topic}`].join('\n');
+  }
+
+  private planHeader(r: CourseRequest) {
+    const lang = teachingLanguage(r.language);
+    return [
+      `LANGUAGE: ${lang.promptName} (course_start "language":"${lang.code.slice(0, 2)}")${lang.code.startsWith('hi') ? '. Hindi in Devanagari script; technical terms stay in English.' : ''}`,
+      `TOPIC: ${r.topic}`,
+      r.goal ? `GOAL: ${r.goal}` : '',
+      r.focus.length ? `FOCUS AREAS: ${r.focus.join(', ')}` : '',
+      r.knownAlready ? `ALREADY KNOWS: ${r.knownAlready}` : '',
+      `STARTING LEVEL: ${r.level}`,
+    ];
+  }
+
+  /** Step A: the course outline, sections with time budgets (or the rest of a cut-off outline). */
+  plan(r: CourseRequest, opts: { existing?: string[] } = {}): string {
+    const d = DEPTH_SIZING[r.depth];
+    const len = LENGTH_SIZING[r.classLength];
+    return this.cap([
+      'KIND: plan',
+      'TASK: outline',
+      ...this.planHeader(r),
+      `DEPTH: ${r.depth} — cover ${d.coverage}.`,
+      `SECTIONS: ${d.sections[0]}-${d.sections[1]}.`,
+      `TOTAL TIME: ${d.minutes} minutes of classes (section "minutes" must add up to this; about ${Math.round(d.minutes / len.minutes)} classes of ${len.minutes} minutes in all).`,
+      `PRACTICE: ${r.practice ? 'on (each section will end with a review class)' : 'off'}`,
+      r.note ? `LEARNER'S NOTE ON THE PREVIOUS PLAN: ${r.note}` : '',
+      opts.existing?.length
+        ? `THE OUTLINE SO FAR (it was cut off):\n${opts.existing.join('\n')}\nContinue it: write only the remaining sections, then course_end. Do not write course_start. Use new ids.`
+        : 'Write the outline as NDJSON: course_start, the sections, course_end.',
+    ]);
+  }
+
+  /** Step B: the classes of one section, sized to its budget, knowing the whole roadmap and what is already written. */
+  planSection(
+    r: CourseRequest,
+    c: {
+      title: string;
+      description: string;
+      sections: { id: string; title: string; topics: string[]; minutes: number }[];
+      section: { id: string; title: string; summary: string; objectives: string[]; topics: string[]; minutes: number };
+      count: { lessons: number; review: number; total: number };
+      written: { sectionTitle: string; classes: { id: string; title: string }[] }[];
+      existing?: { id: string; title: string }[];
+    },
+  ): string {
+    const len = LENGTH_SIZING[r.classLength];
+    const roadmap = c.sections.map((s, i) => `${i + 1}. ${s.title} (${s.minutes} min)${s.id === c.section.id ? '  <- THIS SECTION' : `: ${s.topics.slice(0, 8).join(', ')}`}`);
+    // classes already written in other sections: titles with ids (for prereq), capped
+    let written = c.written.map((w) => `${w.sectionTitle}: ${w.classes.map((x) => `${x.id} ${x.title}`).join('; ')}`).join('\n');
+    if (written.length > 2500) written = `${written.slice(0, 2497)}...`;
+    const n = c.existing?.length ? c.count.total - c.existing.length : c.count.total;
+    return this.cap([
+      'KIND: section',
+      'TASK: section',
+      ...this.planHeader(r),
+      `COURSE: "${c.title}" (${r.depth}). ${c.description}`,
+      `ROADMAP:\n${roadmap.join('\n')}`,
+      written ? `ALREADY WRITTEN IN OTHER SECTIONS (do not repeat; you may use these ids as prereq):\n${written}` : '',
+      `THIS SECTION: ${c.section.id} "${c.section.title}" — ${c.section.summary}`,
+      c.section.objectives.length ? `OBJECTIVES: ${c.section.objectives.join(' | ')}` : '',
+      `TOPICS: ${c.section.topics.join(' | ') || c.section.title}`,
+      `BUDGET: ${c.section.minutes} minutes. CLASS LENGTH: ${r.classLength} (about ${len.minutes} minutes, ${len.scenes[0]}-${len.scenes[1]} board scenes each).`,
+      `PRACTICE: ${r.practice ? 'on' : 'off'}`,
+      c.existing?.length
+        ? `THIS SECTION SO FAR (it came out too short):\n${c.existing.map((x) => `${x.id} ${x.title}`).join('\n')}\nWrite ${n} MORE classes that continue it (no repeats${c.count.review ? ', the last one is the review' : ''}), then section_end.`
+        : `Write EXACTLY ${c.count.total} classes: ${c.count.lessons} ${c.count.lessons === 1 ? 'class' : 'classes'}${c.count.review ? ' and then 1 review class' : ''}. Then section_end.`,
+    ]);
+  }
+
+  /** A course class: a normal lesson, told where it sits in the course so nothing is skipped or repeated. */
+  classLesson(c: ClassContext, profile: Profile): string {
+    const len = LENGTH_SIZING[c.course.classLength];
+    // the last 6 classes in detail (their real recap when taken), earlier ones by title; capped
+    const recent = c.covered.slice(-6);
+    const older = c.covered.slice(0, -6);
+    const lines = [
+      ...(older.length ? [`  - Earlier: ${older.map((x) => x.title).join('; ')}`] : []),
+      ...recent.map((x) => `  - ${x.title}: ${(x.summary?.length ? x.summary : x.objectives).join('; ')}${x.completed ? '' : ' (planned; assume known)'}`),
+    ];
+    let covered = lines.join('\n');
+    if (covered.length > 1500) covered = `${covered.slice(0, 1497)}...`;
+    const kindRule =
+      c.cls.kind === 'review'
+        ? 'This is a REVIEW class: briefly recall each idea of the section on the board, then ask 3 to 5 check questions (check events) across the objectives, with short explanations, then a recap.'
+        : c.cls.kind === 'project'
+          ? 'This is a PROJECT class: build something small and real step by step with what was learned (code, diagram and sequence components), explaining each decision.'
+          : 'Teach exactly the objectives below. Include one check if it helps.';
+    return this.cap([
+      'KIND: class',
+      this.profileBlock({ ...profile, level: c.course.level, language: c.course.language, topicsCovered: '' }),
+      `COURSE: "${c.course.title}" (${c.course.depth}, starting level ${c.course.level}${c.course.goal ? `, goal: ${c.course.goal}` : ''}${c.course.focus.length ? `, focus: ${c.course.focus.join(', ')}` : ''})`,
+      `THIS CLASS: ${c.cls.number} of ${c.cls.total}, section ${c.cls.sectionNumber} "${c.cls.sectionTitle}"`,
+      `CLASS_TITLE: ${c.cls.title}`,
+      `OBJECTIVES: ${c.cls.objectives.join(' | ') || c.cls.title}`,
+      c.cls.concepts.length ? `KEY CONCEPTS: ${c.cls.concepts.join(', ')}` : '',
+      covered ? `ALREADY COVERED (recall in a sentence if useful; do not re-teach):\n${covered}` : 'This is the first class of the course: start from the very beginning.',
+      c.next.length ? `COMES NEXT (do not teach these yet): ${c.next.map((n) => n.title).join('; ')}` : 'This is the last class of the course: end by congratulating the learner.',
+      `LENGTH: ${c.course.classLength}: ${len.scenes[0]}-${len.scenes[1]} scenes, ${len.steps[0]}-${len.steps[1]} steps, about ${len.words[0]}-${len.words[1]} words of narration.`,
+      kindRule,
+      `Write the class as a complete lesson in NDJSON: intent (kind "lesson"), lesson_start (title "${c.cls.title}"), scenes with steps, lesson_end.${c.covered.length ? ' Start with a one-sentence bridge from the previous class.' : ''} lesson_end.summary lists what the learner can now do; leave lesson_end.next empty.`,
+    ]);
   }
 
   /** An explicit, per-request language instruction: the most reliable way to get the right language. */

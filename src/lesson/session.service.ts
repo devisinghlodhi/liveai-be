@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type { GenStatus, LessonEvent, ServerError } from '@liveai/protocol';
+import type { CourseEventMessage, CourseStatusMessage, GenStatus, LessonEvent, ServerError } from '@liveai/protocol';
 
 /** Where a session's output goes (the gateway emits to the session's room). */
 export interface Sink {
   event(e: LessonEvent): void;
   status(s: GenStatus): void;
   error(e: ServerError): void;
+  /** Course plan events and status (optional: tests and prefetch sinks may ignore them). */
+  course?(m: CourseEventMessage): void;
+  courseStatus?(m: CourseStatusMessage): void;
 }
 
 export interface Generation {
   id: string;
   lessonId: string;
-  kind: 'lesson' | 'followup' | 'continue';
+  kind: 'lesson' | 'followup' | 'continue' | 'class' | 'plan';
   abort: AbortController;
   /** Why it was aborted: user cancel, a newer question, or shutdown. */
   reason?: 'cancel' | 'preempt' | 'shutdown';

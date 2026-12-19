@@ -75,4 +75,52 @@ describe('API (e2e)', () => {
     expect(replay[0].seq).toBe(5);
     expect(replay.length).toBe(events.length - 5);
   });
+
+  it('plans a course over the socket, then opens a class and tracks progress over REST', async () => {
+    const auth = { authorization: `Bearer ${token}` };
+    const s = io(`${url}/tutor`, { auth: { token }, transports: ['websocket'] });
+    const plan: { seq: number; event: { t: string } }[] = [];
+    s.on('course.event', (m) => plan.push(m));
+    await new Promise((r) => {
+      s.on('session.joined', r);
+      s.emit('session.join', {});
+    });
+    // bad request -> ack with ok false, nothing created
+    const bad = await s.emitWithAck('course.create', { request: { topic: 'x' } });
+    expect(bad).toMatchObject({ ok: false, code: 'bad_request' });
+    const done = new Promise<void>((r) => s.on('course.status', (st: { state: string; sectionId?: string }) => st.state === 'done' && st.sectionId && r()));
+    const created = await s.emitWithAck('course.create', { request: { topic: 'Rust', depth: 'essentials', classLength: 'short' } });
+    expect(created).toMatchObject({ ok: true, courseId: expect.any(String) });
+    await done;
+    expect(plan[0].event.t).toBe('course_start');
+    expect(plan.some((m) => m.event.t === 'course_end')).toBe(true);
+    expect(plan.at(-1)?.event.t).toBe('section_end');
+
+    const id = created.courseId as string;
+    const detail = await request(app.getHttpServer()).get(`/courses/${id}`).set(auth).expect(200);
+    expect(detail.body).toMatchObject({ status: 'ready', title: 'Rust: a guided course' });
+    expect(detail.body.classes.length).toBe(6);
+    expect(detail.body.totalMinutes).toBe(150);
+    expect(await s.emitWithAck('course.section', { courseId: created.courseId, sectionId: 'sec2' })).toEqual({ ok: true, state: 'planning' });
+    expect((await request(app.getHttpServer()).get('/courses').set(auth).expect(200)).body.some((c: { id: string }) => c.id === id)).toBe(true);
+
+    const classDone = new Promise<void>((r) => s.on('gen.status', (st: { state: string }) => st.state === 'done' && r()));
+    const opened = await s.emitWithAck('class.open', { courseId: id, classId: 'sec1-c1' });
+    expect(opened).toMatchObject({ ok: true, mode: 'generating' });
+    await classDone;
+    expect(await s.emitWithAck('class.open', { courseId: id, classId: 'nope' })).toMatchObject({ ok: false, code: 'not_found' });
+    s.close();
+
+    const completed = await request(app.getHttpServer()).post(`/courses/${id}/classes/sec1-c1/complete`).set(auth).expect(200);
+    expect(completed.body.next.id).toBe('sec1-c2');
+    expect(completed.body.course.completedCount).toBe(1);
+    await request(app.getHttpServer()).patch(`/courses/${id}/classes/sec1-c2`).set(auth).send({ title: '' }).expect(400);
+    await request(app.getHttpServer()).patch(`/courses/${id}/classes/zz`).set(auth).send({ title: 'x' }).expect(404);
+    await request(app.getHttpServer()).get('/courses/missing').set(auth).expect(404);
+    await request(app.getHttpServer()).post('/courses/suggest').set(auth).send({ topic: 'Rust' }).expect(200);
+    await request(app.getHttpServer()).post('/courses/suggest').set(auth).send({}).expect(400);
+    await request(app.getHttpServer()).get('/courses').expect(401);
+    await request(app.getHttpServer()).delete(`/courses/${id}`).set(auth).expect(200);
+    await request(app.getHttpServer()).get(`/courses/${id}`).set(auth).expect(404);
+  });
 });

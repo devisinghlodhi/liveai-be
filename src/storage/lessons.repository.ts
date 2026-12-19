@@ -8,7 +8,7 @@ export type LessonStatus = LessonSummary['status'];
 export class LessonsRepository {
   constructor(private readonly db: PrismaService) {}
 
-  create(data: { id: string; provider: string; model: string | null; promptVersion: string; language: string; title?: string }) {
+  create(data: { id: string; provider: string; model: string | null; promptVersion: string; language: string; title?: string; kind?: 'quick' | 'class'; courseId?: string }) {
     return this.db.lesson.create({ data: { ...data, status: 'generating' } });
   }
 
@@ -21,7 +21,8 @@ export class LessonsRepository {
   }
 
   async list(): Promise<LessonSummary[]> {
-    const rows = await this.db.lesson.findMany({ orderBy: { createdAt: 'desc' }, include: { _count: { select: { questions: true } } } });
+    // course classes are listed with their course, not here
+    const rows = await this.db.lesson.findMany({ where: { kind: 'quick' }, orderBy: { createdAt: 'desc' }, include: { _count: { select: { questions: true } } } });
     return rows.map((r) => this.summary(r, r._count.questions));
   }
 
@@ -38,6 +39,11 @@ export class LessonsRepository {
       lastPosition: (r.lastPosition as LessonSummary['lastPosition']) ?? null,
       questionCount,
     };
+  }
+
+  /** A class lesson whose course plan was replaced becomes a quick class, so nothing taken is lost. */
+  async detachFromCourse(id: string) {
+    await this.db.lesson.updateMany({ where: { id }, data: { kind: 'quick', courseId: null } });
   }
 
   async delete(id: string) {

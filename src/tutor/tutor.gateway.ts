@@ -14,7 +14,13 @@ import {
   askPayload,
   cancelPayload,
   checkAnswerPayload,
+  classOpenPayload,
   continuePayload,
+  COURSE_WS,
+  courseContinuePayload,
+  courseCreatePayload,
+  courseRegeneratePayload,
+  sectionPayload,
   sessionJoin,
   WS,
   type SessionJoined,
@@ -22,6 +28,7 @@ import {
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { tokenMatches } from '../auth/local-token.js';
+import { CourseService } from '../course/course.service.js';
 import { LessonService } from '../lesson/lesson.service.js';
 import { SessionService, type TutorSession } from '../lesson/session.service.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
@@ -41,6 +48,7 @@ export class TutorGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     private readonly sessions: SessionService,
     private readonly lessons: LessonService,
     private readonly repo: LessonsRepository,
+    private readonly courses: CourseService,
   ) {}
 
   afterInit(server: Server) {
@@ -97,6 +105,8 @@ export class TutorGateway implements OnGatewayConnection, OnGatewayDisconnect, O
       event: (e) => this.server.to(room(sid)).emit(WS.event, e),
       status: (st) => this.server.to(room(sid)).emit(WS.status, st),
       error: (err) => this.server.to(room(sid)).emit(WS.error, err),
+      course: (m) => this.server.to(room(sid)).emit(COURSE_WS.event, m),
+      courseStatus: (m) => this.server.to(room(sid)).emit(COURSE_WS.status, m),
     }));
     // two tabs: the last one to join takes control, the other is told
     const others = await this.server.in(room(s.id)).fetchSockets();
@@ -159,5 +169,79 @@ export class TutorGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     const p = s && this.parse(checkAnswerPayload, body, socket);
     if (!s || !p) return;
     await this.repo.addQuestion({ id: crypto.randomUUID(), lessonId: p.lessonId, position: { check: p.checkId }, transcript: `[check ${p.checkId}] ${p.answer}`, intent: 'check' });
+  }
+
+  /* ------------------------------------------------------------ courses */
+
+  /** Runs a course action and answers the socket ack; errors become an ack with ok: false. */
+  private async courseAction<T>(socket: Socket, fn: (s: TutorSession) => Promise<T>): Promise<T | { ok: false; code: string; message: string }> {
+    const s = this.session(socket);
+    if (!s) return { ok: false, code: 'no_session', message: 'Join a session first' };
+    try {
+      return await fn(s);
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (!status || status >= 500) this.log.error(`course action failed: ${(e as Error).stack ?? e}`);
+      return { ok: false, code: status === 404 ? 'not_found' : 'internal', message: (e as Error).message };
+    }
+  }
+
+  @SubscribeMessage(COURSE_WS.create)
+  createCourse(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(courseCreatePayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid course request' };
+    return this.courseAction(socket, async (s) => ({ ok: true, ...(await this.courses.create(s, p.request)) }));
+  }
+
+  @SubscribeMessage(COURSE_WS.regenerate)
+  regenerateCourse(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(courseRegeneratePayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, async (s) => ({ ok: true, ...(await this.courses.regenerate(s, p.courseId, p.note)) }));
+  }
+
+  @SubscribeMessage(COURSE_WS.continuePlan)
+  continuePlan(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(courseContinuePayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, async (s) => ({ ok: true, ...(await this.courses.continuePlan(s, p.courseId)) }));
+  }
+
+  @SubscribeMessage(COURSE_WS.cancel)
+  cancelPlan(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(courseContinuePayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, async (s) => {
+      await this.courses.cancel(s, p.courseId);
+      return { ok: true };
+    });
+  }
+
+  @SubscribeMessage(COURSE_WS.section)
+  planSection(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(sectionPayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, (s) => this.courses.planSection(s, p.courseId, p.sectionId));
+  }
+
+  @SubscribeMessage(COURSE_WS.prepareAll)
+  prepareAll(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(courseContinuePayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, (s) => this.courses.prepareAll(s, p.courseId));
+  }
+
+  @SubscribeMessage(COURSE_WS.openClass)
+  openClass(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(classOpenPayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, (s) => this.courses.openClass(s, p));
+  }
+
+  @SubscribeMessage(COURSE_WS.prefetch)
+  prefetchClass(@ConnectedSocket() socket: Socket, @MessageBody() body: unknown) {
+    const p = this.parse(classOpenPayload, body, socket);
+    if (!p) return { ok: false, code: 'bad_request', message: 'Invalid request' };
+    return this.courseAction(socket, (s) => this.courses.prefetch(s, p.courseId, p.classId));
   }
 }
