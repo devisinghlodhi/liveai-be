@@ -13,8 +13,12 @@ const INDEX_VERSION = 2;
 const UA = 'AIVisualTutor/0.1 (local learning app; images from Wikimedia Commons)';
 const COMMONS = 'https://commons.wikimedia.org/w/api.php';
 const WIKIPEDIA = 'https://en.wikipedia.org/w/api.php';
-/** Freely reusable licences only; anything else is skipped. */
-const LICENSE_OK = /^(public domain|pd|cc0|cc[ -]by(-sa)?([ -]\d(\.\d)?)?)/i;
+/**
+ * Freely reusable licences only; anything else is skipped. Besides public domain and Creative Commons BY/BY-SA:
+ * government open licences (GODL-India, used for most Indian government photos; UK OGL), GFDL, the Free Art
+ * licence and Commons' plain "Attribution" tag, all of which allow reuse with credit.
+ */
+const LICENSE_OK = /^(public domain|pd|cc0|cc[ -]by(-sa)?([ -]\d(\.\d)?)?|godl|ogl|gfdl|fal|free art|attribution)/i;
 const MIME_OK = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml']);
 /** Pictures a learner should not meet unasked: graphic, medical-gore or adult content, judged by the title. */
 const UNSUITABLE = /autops|dissect|cadaver|corpse|dead body|gore|wound|injur|surgery|surgical|blood|lesion|necrop|execution|nude|naked|nsfw|sexual|porn|erotic|lingerie/i;

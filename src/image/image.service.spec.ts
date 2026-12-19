@@ -114,3 +114,19 @@ describe('ImageService and rate limits', () => {
     expect(calls).toBe(after); // cooling down: nothing sent
   });
 });
+
+describe('ImageService licences', () => {
+  it('accepts government open licences such as GODL-India', async () => {
+    fakeWeb({ article: { title: 'Parliament House, New Delhi', pageprops: { page_image_free: 'Parliament.jpg' } }, lead: 'Parliament' });
+    const original = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: URL | string) => {
+      const res = await original(input);
+      const url = new URL(String(input));
+      if (url.host !== 'commons.wikimedia.org') return res;
+      const body = (await res.json()) as { query: { pages: { imageinfo: { extmetadata: Record<string, { value: string }> }[] }[] } };
+      for (const p of body.query.pages) p.imageinfo[0].extmetadata.LicenseShortName = { value: 'GODL-India' };
+      return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    });
+    expect((await new mod.ImageService().resolve('indian parliament building', 'Parliament House, New Delhi'))?.credit).toMatch(/GODL-India$/);
+  });
+});
