@@ -5,6 +5,8 @@ import { LocalTokenGuard } from './auth/local-token.js';
 import { CourseController } from './course/course.controller.js';
 import { CourseService } from './course/course.service.js';
 import { ApiController } from './http/api.controller.js';
+import { ImageController } from './image/image.controller.js';
+import { ImageService } from './image/image.service.js';
 import { LessonService } from './lesson/lesson.service.js';
 import { SessionService } from './lesson/session.service.js';
 import { LlmRegistry } from './llm/llm.registry.js';
@@ -29,7 +31,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     StorageModule,
   ],
-  controllers: [ApiController, CourseController, TtsController, SttController],
+  controllers: [ApiController, CourseController, TtsController, SttController, ImageController],
   providers: [
     { provide: APP_GUARD, useClass: LocalTokenGuard },
     { provide: APP_PIPE, useClass: StandardSchemaValidationPipe },
@@ -39,6 +41,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     LessonService,
     CourseService,
     TtsService,
+    ImageService,
     TutorGateway,
   ],
 })
