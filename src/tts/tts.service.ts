@@ -17,6 +17,9 @@ interface TtsAdapter {
   voices(): Promise<Voice[]>;
 }
 
+/** Kokoro voice ids start with a language letter (af_heart = American English female, hf_alpha = Hindi female, ...). */
+const KOKORO_LANGS: Record<string, string> = { a: 'en-US', b: 'en-GB', h: 'hi', e: 'es', f: 'fr', i: 'it', j: 'ja', p: 'pt-BR', z: 'zh' };
+
 class KokoroAdapter implements TtsAdapter {
   async synth(text: string, voice: string, speed: number) {
     const res = await fetch(`${env.kokoroUrl}/v1/audio/speech`, {
@@ -31,8 +34,12 @@ class KokoroAdapter implements TtsAdapter {
   async voices() {
     const res = await fetch(`${env.kokoroUrl}/v1/audio/voices`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) throw new Error(`kokoro ${res.status}`);
-    const j = (await res.json()) as { voices?: string[] };
-    return (j.voices ?? []).map((v) => ({ id: v, name: v, lang: v.startsWith('h') ? 'hi' : v.startsWith('b') ? 'en-GB' : 'en-US' }));
+    // older Kokoro-FastAPI lists names; newer versions list { id, name, ... } objects
+    const j = (await res.json()) as { voices?: (string | { id?: string; name?: string })[] };
+    return (j.voices ?? [])
+      .map((v) => (typeof v === 'string' ? v : (v.id ?? v.name ?? '')))
+      .filter(Boolean)
+      .map((id) => ({ id, name: id, lang: KOKORO_LANGS[id[0]] ?? 'other' }));
   }
 }
 
