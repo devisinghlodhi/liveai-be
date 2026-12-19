@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..', '..');
 const abs = (p: string) => (isAbsolute(p) ? p : join(root, p));
 
-/** Process configuration. Secrets live only here (from .env), never in the DB or the browser. */
+/** Process configuration. API keys here are fallbacks: keys saved in Settings (encrypted in the DB) win. Never sent to the browser. */
 export const env = {
   port: Number(process.env.PORT ?? 4000),
   host: process.env.HOST ?? '127.0.0.1',
@@ -19,6 +19,7 @@ export const env = {
   anthropicApiKeyInEnv: !!process.env.ANTHROPIC_API_KEY,
   openaiCompatibleApiKey: process.env.OPENAI_COMPATIBLE_API_KEY ?? process.env.OPENAI_API_KEY ?? '',
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
+  geminiApiKey: process.env.GEMINI_API_KEY ?? '',
   elevenlabsApiKey: process.env.ELEVENLABS_API_KEY ?? '',
   kokoroUrl: (process.env.KOKORO_URL ?? 'http://127.0.0.1:8880').replace(/\/$/, ''),
   whisperUrl: (process.env.WHISPER_URL ?? '').replace(/\/$/, ''),

@@ -1,9 +1,10 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { LLM_PROVIDERS, type LlmProviderId, type ProviderHealth } from '@liveai/protocol';
-import { env } from '../config/env.js';
+import { ApiKeysService } from '../storage/api-keys.service.js';
 import { SettingsService } from '../storage/settings.service.js';
 import type { LLMProvider } from './llm.types.js';
 import { AnthropicApiProvider } from './providers/anthropic-api.provider.js';
+import { GeminiProvider } from './providers/gemini.provider.js';
 import { ClaudeAgentSdkProvider } from './providers/claude-agent-sdk.provider.js';
 import { MockProvider } from './providers/mock.provider.js';
 import { OpenAICompatibleProvider } from './providers/openai-compatible.provider.js';
@@ -13,13 +14,17 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible.provider
 export class LlmRegistry implements OnApplicationShutdown {
   private readonly log = new Logger('Llm');
   private readonly providers: Record<LlmProviderId, LLMProvider>;
-  private settingsSnapshot = { lessonModel: 'claude-sonnet-5-5', openaiBaseUrl: '', openaiModel: '', mockDelayMs: 250 };
+  private settingsSnapshot = { lessonModel: 'claude-sonnet-5-5', openaiBaseUrl: '', openaiModel: '', geminiModel: '', mockDelayMs: 250 };
 
-  constructor(private readonly settings: SettingsService) {
+  constructor(
+    private readonly settings: SettingsService,
+    keys: ApiKeysService,
+  ) {
     this.providers = {
       'claude-agent-sdk': new ClaudeAgentSdkProvider(() => this.settingsSnapshot.lessonModel),
-      'anthropic-api': new AnthropicApiProvider(env.anthropicApiKey, () => this.settingsSnapshot.lessonModel),
-      'openai-compatible': new OpenAICompatibleProvider(() => ({ baseURL: this.settingsSnapshot.openaiBaseUrl, model: this.settingsSnapshot.openaiModel }), env.openaiCompatibleApiKey),
+      'anthropic-api': new AnthropicApiProvider(() => keys.get('anthropic'), () => this.settingsSnapshot.lessonModel),
+      'openai-compatible': new OpenAICompatibleProvider(() => ({ baseURL: this.settingsSnapshot.openaiBaseUrl, model: this.settingsSnapshot.openaiModel }), () => keys.get('openai-compatible')),
+      gemini: new GeminiProvider(() => keys.get('gemini'), () => this.settingsSnapshot.geminiModel),
       mock: new MockProvider(() => this.settingsSnapshot.mockDelayMs),
     };
   }
@@ -30,6 +35,7 @@ export class LlmRegistry implements OnApplicationShutdown {
     this.settingsSnapshot = s;
     const provider = this.providers[s.llmProvider];
     if (s.llmProvider === 'openai-compatible') return { provider, lessonModel: s.openaiModel, quickModel: s.openaiModel };
+    if (s.llmProvider === 'gemini') return { provider, lessonModel: s.geminiModel, quickModel: s.geminiModel };
     if (s.llmProvider === 'mock') return { provider };
     return { provider, lessonModel: s.lessonModel, quickModel: s.quickModel || s.lessonModel };
   }

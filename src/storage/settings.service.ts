@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DEFAULT_SETTINGS, settingsSchema, type Settings, type SettingsPatch } from '@liveai/protocol';
 import { PrismaService } from './prisma.service.js';
 
-/** Provider, model, voice, speed, language and level; stored in the DB and editable in the UI. API keys are .env only. */
+/** Provider, model, voice, speed, language and level; stored in the DB and editable in the UI. API keys: ApiKeysService. */
 @Injectable()
 export class SettingsService {
   private cache: Settings | null = null;

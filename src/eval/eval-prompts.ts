@@ -11,6 +11,7 @@ import type { LLMProvider } from '../llm/llm.types.js';
 import { AnthropicApiProvider } from '../llm/providers/anthropic-api.provider.js';
 import { ClaudeAgentSdkProvider } from '../llm/providers/claude-agent-sdk.provider.js';
 import { MockProvider } from '../llm/providers/mock.provider.js';
+import { GeminiProvider } from '../llm/providers/gemini.provider.js';
 import { OpenAICompatibleProvider } from '../llm/providers/openai-compatible.provider.js';
 
 const QUESTIONS = [
@@ -36,8 +37,9 @@ const n = Math.min(QUESTIONS.length, Number(opt('n') ?? (providerId === 'mock' ?
 const providers: Record<LlmProviderId, () => LLMProvider> = {
   mock: () => new MockProvider(() => 0),
   'claude-agent-sdk': () => new ClaudeAgentSdkProvider(() => model ?? 'claude-sonnet-5-5'),
-  'anthropic-api': () => new AnthropicApiProvider(env.anthropicApiKey, () => model ?? 'claude-sonnet-5-5'),
-  'openai-compatible': () => new OpenAICompatibleProvider(() => ({ baseURL: process.env.EVAL_OPENAI_BASE_URL ?? 'http://127.0.0.1:11434/v1', model: model ?? 'llama3.1' }), env.openaiCompatibleApiKey),
+  'anthropic-api': () => new AnthropicApiProvider(() => env.anthropicApiKey, () => model ?? 'claude-sonnet-5-5'),
+  'openai-compatible': () => new OpenAICompatibleProvider(() => ({ baseURL: process.env.EVAL_OPENAI_BASE_URL ?? 'http://127.0.0.1:11434/v1', model: model ?? 'llama3.1' }), () => env.openaiCompatibleApiKey),
+  gemini: () => new GeminiProvider(() => env.geminiApiKey, () => model ?? 'gemini-3.8-flash'),
 };
 
 /** Cue targets in the model's raw output that name no id seen so far (before the processor repairs them). */

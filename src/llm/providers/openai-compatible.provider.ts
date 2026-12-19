@@ -7,12 +7,12 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
   constructor(
     private readonly cfg: () => { baseURL: string; model: string },
-    private readonly apiKey: string,
+    private readonly apiKey: () => string,
   ) {}
 
   private client() {
     // local servers (Ollama, LM Studio) accept any key
-    return new OpenAI({ baseURL: this.cfg().baseURL, apiKey: this.apiKey || 'not-needed', maxRetries: 1 });
+    return new OpenAI({ baseURL: this.cfg().baseURL, apiKey: this.apiKey() || 'not-needed', maxRetries: 1 });
   }
 
   async health() {
