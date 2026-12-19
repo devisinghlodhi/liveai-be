@@ -110,6 +110,8 @@ model Course {
   /// planning | ready | failed | refused
   status        String          @default("planning")
   skipped       Json            
+  /// one everyday scenario the classes keep coming back to
+  example       String?
   reason        String?
   note          String?
   provider      String

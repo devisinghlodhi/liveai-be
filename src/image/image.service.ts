@@ -69,8 +69,11 @@ export class ImageService {
   }
 
   private async find(query: string): Promise<BoardImage | null> {
-    // Commons search sometimes returns nothing for a filtered query that has plenty of results: try both ways
-    for (const search of [`${query} filetype:bitmap|drawing`, query]) {
+    // Commons search sometimes returns nothing for a filtered query that has plenty of results: try both ways,
+    // then relax a long, specific phrase ("volcano eruption lava fountain" -> "volcano eruption")
+    const words = query.split(' ');
+    const shorter = words.length > 2 ? [words.slice(0, 2).join(' ')] : [];
+    for (const search of [`${query} filetype:bitmap|drawing`, query, ...shorter.flatMap((q) => [`${q} filetype:bitmap|drawing`, q])]) {
       const found = await this.search(search).catch((e: Error) => (this.log.warn(`commons search "${search}": ${e.message}`), null));
       if (found) return found;
     }

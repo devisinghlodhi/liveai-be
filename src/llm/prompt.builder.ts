@@ -21,13 +21,13 @@ import {
 import { env } from '../config/env.js';
 
 /** Bump when the teacher prompt changes; stored with each lesson. */
-export const PROMPT_VERSION = 'teacher-v2';
+export const PROMPT_VERSION = 'teacher-v3';
 /** Bump when the planner prompt changes; stored with each course. */
 export const PLANNER_VERSION = 'planner-v2';
 
 /** What a class prompt needs to know about its course. */
 export interface ClassContext {
-  course: { title: string; topic: string; depth: CourseDepth; level: string; goal: string | null; focus: string[]; classLength: ClassLength; language: string };
+  course: { title: string; topic: string; depth: CourseDepth; level: string; goal: string | null; focus: string[]; classLength: ClassLength; language: string; example: string | null };
   cls: { id: string; title: string; kind: ClassKind; objectives: string[]; concepts: string[]; number: number; total: number; sectionTitle: string; sectionNumber: number };
   covered: { title: string; objectives: string[]; concepts: string[]; summary: string[] | null; completed: boolean }[];
   next: { title: string }[];
@@ -61,11 +61,11 @@ export class PromptBuilder {
   private readonly log = new Logger('Prompt');
   private systemCache: string | null = null;
 
-  /** Teacher system prompt: role, protocol, catalog generated from the zod schemas, two few-shot lessons. */
+  /** Teacher system prompt: role, how to teach, protocol, catalog generated from the zod schemas, two few-shot lessons. */
   system(): string {
     if (this.systemCache) return this.systemCache;
     const template = readFileSync(join(import.meta.dirname, 'prompts', 'teacher.md'), 'utf8');
-    const examples = [fixtures.dns, fixtures['binary-search']].map((f) => `Question: "Explain ${f.title}"\n${f.ndjson.trim()}`).join('\n\n');
+    const examples = [fixtures.seasons, fixtures.dns].map((f) => `Question: "Explain ${f.title}"\n${f.ndjson.trim()}`).join('\n\n');
     this.systemCache = template.replace('{{CATALOG}}', componentCatalog()).replace('{{CHEATSHEET}}', protocolCheatSheet()).replace('{{EXAMPLES}}', examples);
     return this.systemCache;
   }
@@ -192,11 +192,12 @@ export class PromptBuilder {
       `CLASS_TITLE: ${c.cls.title}`,
       `OBJECTIVES: ${c.cls.objectives.join(' | ') || c.cls.title}`,
       c.cls.concepts.length ? `KEY CONCEPTS: ${c.cls.concepts.join(', ')}` : '',
+      c.course.example ? `RUNNING EXAMPLE: ${c.course.example}. The whole course keeps coming back to it: use it for your hook and worked example where it fits, so the learner builds on something familiar.` : '',
       covered ? `ALREADY COVERED (recall in a sentence if useful; do not re-teach):\n${covered}` : 'This is the first class of the course: start from the very beginning.',
       c.next.length ? `COMES NEXT (do not teach these yet): ${c.next.map((n) => n.title).join('; ')}` : 'This is the last class of the course: end by congratulating the learner.',
       `LENGTH: ${c.course.classLength}: ${len.scenes[0]}-${len.scenes[1]} scenes, ${len.steps[0]}-${len.steps[1]} steps, about ${len.words[0]}-${len.words[1]} words of narration.`,
       kindRule,
-      `Write the class as a complete lesson in NDJSON: intent (kind "lesson"), lesson_start (title "${c.cls.title}"), scenes with steps, lesson_end.${c.covered.length ? ' Start with a one-sentence bridge from the previous class.' : ''} lesson_end.summary lists what the learner can now do; leave lesson_end.next empty.`,
+      `Write the class as a complete lesson in NDJSON: intent (kind "lesson"), lesson_start (title "${c.cls.title}"), scenes with steps, lesson_end.${c.covered.length ? ' Start with a one-sentence bridge from the previous class, as a quick question the learner can answer in their head.' : ''} lesson_end.summary lists what the learner can now do; leave lesson_end.next empty.`,
     ]);
   }
 

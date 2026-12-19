@@ -478,7 +478,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
   private async persistPlanEvent(courseId: string, e: PlanEvent) {
     switch (e.t) {
       case 'course_start':
-        return this.courses.update(courseId, { title: e.title, description: e.description, skipped: e.skipped, ...(e.refused ? { reason: e.reason ?? 'This topic cannot be taught here.' } : {}) });
+        return this.courses.update(courseId, { title: e.title, description: e.description, example: e.example ?? null, skipped: e.skipped, ...(e.refused ? { reason: e.reason ?? 'This topic cannot be taught here.' } : {}) });
       case 'section':
         return this.courses.addSection(courseId, e);
       case 'class':
@@ -586,7 +586,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     const sectionIdx = course.sections.findIndex((x) => x.id === cls.sectionId);
     const covered = (await this.courses.covered(course.id, cls.order)).filter((c) => course.classes.some((x) => x.id === c.id));
     return {
-      course: { title: course.title, topic: course.topic, depth: course.depth, level: course.level, goal: course.goal, focus: course.focus, classLength: course.classLength, language: course.language },
+      course: { title: course.title, topic: course.topic, depth: course.depth, level: course.level, goal: course.goal, focus: course.focus, classLength: course.classLength, language: course.language, example: course.example },
       cls: {
         id: cls.id,
         title: cls.title,

@@ -52,7 +52,7 @@ export class CoursesRepository {
     return this.db.course.findUnique({ where: { id } });
   }
 
-  async update(id: string, data: Partial<{ title: string; description: string; status: CourseStatus; skipped: string[]; reason: string | null; lastClassId: string; provider: string; model: string | null; promptVersion: string; note: string | null }>) {
+  async update(id: string, data: Partial<{ title: string; description: string; example: string | null; status: CourseStatus; skipped: string[]; reason: string | null; lastClassId: string; provider: string; model: string | null; promptVersion: string; note: string | null }>) {
     await this.db.course.updateMany({ where: { id }, data });
   }
 
@@ -156,6 +156,7 @@ export class CoursesRepository {
       completedCount: classes.filter((c) => c.completed).length,
       totalMinutes: plannedMinutes(r.sections, classes),
       description: r.description,
+      example: r.example ?? null,
       goal: r.goal,
       knownAlready: r.knownAlready,
       focus: arr(r.focus),

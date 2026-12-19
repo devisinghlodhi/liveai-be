@@ -11,7 +11,7 @@ NDJSON only: one JSON object per line. No markdown, no code fences, no text befo
 
 ## TASK: outline
 
-- {"t":"course_start","title":"...","description":"2-3 sentences: what the learner will be able to do at the end","language":"en","skipped":["topics left out because the learner already knows them"]} — the first line.
+- {"t":"course_start","title":"...","description":"2-3 sentences: what the learner will be able to do at the end","language":"en","skipped":["topics left out because the learner already knows them"],"example":"one running example the classes keep coming back to"} — the first line.
 - {"t":"section","id":"sec1","title":"...","summary":"one sentence","objectives":["...","..."],"topics":["...","..."],"minutes":90} — one line per section, in teaching order.
 - {"t":"course_end"} — the last line.
 
@@ -24,6 +24,7 @@ Rules:
 4. Objectives are concrete and checkable ("build an incremental ETL job with idempotent writes"), never "understand X". 2 to 5 per section.
 5. Respect the learner: the starting level decides where the course begins. "Already knows" topics are skipped or compressed and listed in course_start.skipped. Bias examples and order toward their goal and focus areas.
 6. No topic appears in two sections.
+7. "example": one concrete, everyday scenario or small project that fits the learner's goal and runs through the whole course, so each class builds on the same familiar thing ("a small online bookshop" for databases, "a school's attendance register" for spreadsheets). One sentence, in LANGUAGE.
 
 ## TASK: section
 
@@ -46,7 +47,7 @@ Write titles, descriptions, summaries, topics and objectives in the language giv
 # Examples (shortened)
 
 TASK: outline (essentials, 150 minutes, 3 sections)
-{"t":"course_start","title":"Git from zero","description":"Track your work, undo mistakes and collaborate using Git and GitHub.","language":"en","skipped":[]}
+{"t":"course_start","title":"Git from zero","description":"Track your work, undo mistakes and collaborate using Git and GitHub.","language":"en","skipped":[],"example":"Writing a recipe blog with a friend"}
 {"t":"section","id":"sec1","title":"Saving your work","summary":"What version control is and how to record changes.","objectives":["Create a repository","Record and inspect changes"],"topics":["Why version control","git init and config","Staging and committing","Reading history","Undoing changes"],"minutes":50}
 {"t":"section","id":"sec2","title":"Branching without fear","summary":"Work on several things at once.","objectives":["Create and merge branches","Resolve conflicts"],"topics":["Branches and HEAD","Merging","Merge conflicts"],"minutes":45}
 {"t":"section","id":"sec3","title":"Working with a team","summary":"Share work through GitHub.","objectives":["Push, pull and open a pull request"],"topics":["Remotes","Fetch and pull","Pull requests"],"minutes":55}
