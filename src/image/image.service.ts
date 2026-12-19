@@ -52,16 +52,19 @@ export class ImageService {
     if (hit && (hit.image ? this.filePath(hit.image.file) : Date.now() - hit.at < MISS_RETRY_MS)) return Promise.resolve(hit.image);
     let p = this.inflight.get(key);
     if (!p) {
+      // only a real answer is remembered: a failed search (Commons busy, offline) is tried again next time
       p = this.find(key)
-        .catch((e: Error) => {
-          this.log.warn(`image search failed for "${key}": ${e.message}`);
-          return null;
-        })
-        .then((image) => {
-          this.index[key] = { at: Date.now(), image };
-          writeFileSync(INDEX, JSON.stringify(this.index));
-          return image;
-        })
+        .then(
+          (image) => {
+            this.index[key] = { at: Date.now(), image };
+            writeFileSync(INDEX, JSON.stringify(this.index));
+            return image;
+          },
+          (e: Error) => {
+            this.log.warn(`image search failed for "${key}": ${e.message}`);
+            return null;
+          },
+        )
         .finally(() => this.inflight.delete(key));
       this.inflight.set(key, p);
     }
@@ -70,13 +73,15 @@ export class ImageService {
 
   private async find(query: string): Promise<BoardImage | null> {
     // Commons search sometimes returns nothing for a filtered query that has plenty of results: try both ways,
-    // then relax a long, specific phrase ("volcano eruption lava fountain" -> "volcano eruption")
-    const words = query.split(' ');
-    const shorter = words.length > 2 ? [words.slice(0, 2).join(' ')] : [];
+    // then relax to the first subject words ("whole round pizza top view" -> "pizza", "volcano eruption lava fountain" -> "volcano eruption")
+    const core = subjectWords(query).slice(0, 2).join(' ');
+    const shorter = core && core !== query.toLowerCase() ? [core] : [];
+    let failed: Error | null = null;
     for (const search of [`${query} filetype:bitmap|drawing`, query, ...shorter.flatMap((q) => [`${q} filetype:bitmap|drawing`, q])]) {
-      const found = await this.search(search).catch((e: Error) => (this.log.warn(`commons search "${search}": ${e.message}`), null));
+      const found = await this.search(search).catch((e: Error) => ((failed = e), null));
       if (found) return found;
     }
+    if (failed) throw failed; // not "no picture": the search itself failed
     return null;
   }
 
@@ -98,20 +103,18 @@ export class ImageService {
       url.searchParams.set(k, v);
     const res = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error(`commons ${res.status}`);
-    const json = (await res.json()) as { query?: { pages?: CommonsPage[] } };
+    const json = (await res.json()) as { query?: { pages?: CommonsPage[] }; error?: { code?: string } };
+    if (json.error) throw new Error(`commons ${json.error.code ?? 'error'}`); // e.g. cirrussearch-too-busy-error, sent with status 200
     const pages = json.query?.pages ?? [];
-    // relevance: search order, but a title naming more of the phrase's words goes first
-    const words = search
-      .toLowerCase()
-      .replace(/filetype:\S+/, '')
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter((w) => w.length > 2);
+    // relevance: the title must name the subject ("pizza", not just "whole round"); more subject words first, then search order
+    const words = subjectWords(search.replace(/filetype:\S+/, ''));
     const overlap = (title: string) => words.filter((w) => title.toLowerCase().includes(w)).length;
     const usable = pages
       .map((page) => ({ page, info: page.imageinfo?.[0] }))
       .filter(({ page, info }) => {
         if (!info?.thumburl || !MIME_OK.has(info.mime)) return false;
         if (UNSUITABLE.test(page.title)) return false;
+        if (words.length && !overlap(page.title)) return false; // off-topic: a cake for "pizza top view"
         if ((info.width ?? 0) < 400 || (info.height ?? 0) < 250) return false;
         const ratio = (info.width ?? 1) / (info.height ?? 1);
         if (ratio > 3.2 || ratio < 0.4) return false; // banners and strips read badly on a board
@@ -174,4 +177,15 @@ function plain(html: string | undefined): string {
     .replace(/&[a-z]+;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Words that say how a picture looks, not what it is of: they must not make an off-topic picture win on their own. */
+const GENERIC = new Set('top side front back view close closeup up whole round large small big little photo photograph picture image illustration diagram drawing of the and with in on a an for from'.split(' '));
+
+/** The words of a search phrase that name its subject. */
+export function subjectWords(phrase: string): string[] {
+  return phrase
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length > 2 && !GENERIC.has(w));
 }
