@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DEFAULT_SETTINGS, settingsSchema, type Settings, type SettingsPatch } from '@liveai/protocol';
+import { env } from '../config/env.js';
 import { PrismaService } from './prisma.service.js';
 
 /** Provider, model, voice, speed, language and level; stored in the DB and editable in the UI. API keys: ApiKeysService. */
@@ -10,7 +11,8 @@ export class SettingsService {
   constructor(private readonly db: PrismaService) {}
 
   async get(): Promise<Settings> {
-    if (this.cache) return this.cache;
+    // hosted, another copy of the server may have changed them
+    if (this.cache && !env.remoteDb) return this.cache;
     const row = await this.db.setting.findUnique({ where: { key: 'settings' } });
     const merged = { ...DEFAULT_SETTINGS, ...(row?.value as object | undefined) };
     const parsed = settingsSchema.safeParse(merged);

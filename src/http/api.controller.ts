@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, Get, NotFoundException, Param, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Param, Put, Query } from '@nestjs/common';
 import { settingsPatchSchema, type SettingsPatch } from '@liveai/protocol';
 import { z } from 'zod';
-import { Public } from '../auth/local-token.js';
+import { Public } from '../auth/auth.js';
 import { LlmRegistry } from '../llm/llm.registry.js';
+import { GenerationsRepository } from '../storage/generations.repository.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
 import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
@@ -17,6 +18,7 @@ export class ApiController {
     private readonly settings: SettingsService,
     private readonly llm: LlmRegistry,
     private readonly usage: UsageService,
+    private readonly generations: GenerationsRepository,
   ) {}
 
   @Public()
@@ -26,15 +28,26 @@ export class ApiController {
   }
 
   @Get('lessons')
-  list() {
+  async list() {
+    await this.generations.reconcile();
     return this.lessons.list();
   }
 
   @Get('lessons/:id')
   async get(@Param('id', { schema: idSchema }) id: string) {
+    await this.generations.reconcile();
     const l = await this.lessons.get(id);
     if (!l) throw new NotFoundException('Lesson not found');
     return { lesson: this.lessons.summary(l), events: await this.lessons.events(id) };
+  }
+
+  /** What was added to a lesson after `after`, and its state: follows a lesson that another request is writing. */
+  @Get('lessons/:id/events')
+  async newEvents(@Param('id', { schema: idSchema }) id: string, @Query('after', { schema: z.coerce.number().int().min(-1) }) after: number) {
+    await this.generations.reconcile();
+    const l = await this.lessons.get(id);
+    if (!l) throw new NotFoundException('Lesson not found');
+    return { status: l.status, events: await this.lessons.events(id, after) };
   }
 
   @Delete('lessons/:id')

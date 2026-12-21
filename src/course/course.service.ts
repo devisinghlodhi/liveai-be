@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnApplicationShutdown } from '@nestjs/common';
 import {
   buildTimeline,
   courseRequest,
@@ -29,6 +29,8 @@ import { SessionService, type Generation, type Sink, type TutorSession } from '.
 import { LlmRegistry } from '../llm/llm.registry.js';
 import { firstLineTimeout, LlmError, delay } from '../llm/llm.types.js';
 import { PLANNER_VERSION, PromptBuilder, type ClassContext } from '../llm/prompt.builder.js';
+import { GenerationsRepository } from '../storage/generations.repository.js';
+import { hold } from '../tutor/run-context.js';
 import { CoursesRepository } from '../storage/courses.repository.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
 import { SettingsService } from '../storage/settings.service.js';
@@ -56,7 +58,7 @@ interface Planner {
 
 /** Plan-based courses: plans the sections and classes, then generates each class as a lesson when it is opened. */
 @Injectable()
-export class CourseService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class CourseService implements OnApplicationShutdown {
   private readonly log = new Logger('Courses');
   private prefetches = new Map<string, Prefetch>();
   /** Planning runs on a side session per tutor session, so playing a class never cancels a plan being written. */
@@ -75,13 +77,8 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     private readonly sessions: SessionService,
     private readonly settings: SettingsService,
     private readonly usage: UsageService,
+    private readonly generations: GenerationsRepository,
   ) {}
-
-  /** Plans left "planning" by a crash or restart can be continued. */
-  async onApplicationBootstrap() {
-    for (const c of await this.courses.list()) if (c.status === 'planning') await this.courses.update(c.id, { status: 'failed' });
-    await this.courses.resetPlanningSections();
-  }
 
   async onApplicationShutdown() {
     await Promise.all([...[...this.planners.values()].map((p) => p.s), ...[...this.prefetches.values()].map((p) => p.ghost)].map((g) => this.sessions.stop(g, 'shutdown')));
@@ -94,6 +91,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
   }
 
   async detail(id: string): Promise<CourseDetail> {
+    await this.generations.reconcile();
     const d = await this.courses.detail(id);
     if (!d) throw new NotFoundException('Course not found');
     return d;
@@ -106,6 +104,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     }
     for (const s of this.sessions.all()) if (s.active?.lessonId === id) await this.sessions.stop(s, 'cancel');
     for (const [k, p] of this.prefetches) if (p.courseId === id) await this.stopPrefetch(k);
+    await this.sessions.stopWhere({ lessonId: id }, 'cancel');
     await this.courses.delete(id);
   }
 
@@ -131,6 +130,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     const cls = await this.requireClass(courseId, classId);
     if (cls.lessonId) {
       for (const s of this.sessions.all()) if (s.active?.lessonId === cls.lessonId) await this.sessions.stop(s, 'cancel');
+      await this.sessions.stopWhere({ lessonId: cls.lessonId }, 'cancel');
       await this.lessons.delete(cls.lessonId);
     }
     await this.courses.updateClass(courseId, classId, { lessonId: null, completedAt: null });
@@ -204,9 +204,9 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
 
   async cancel(s: TutorSession, courseId: string) {
     const p = this.planners.get(s.id);
-    if (!p) return;
-    p.epoch++; // drop queued section runs too
-    if (p.s.active?.lessonId === courseId) await this.sessions.stop(p.s, 'cancel');
+    if (p) p.epoch++; // drop queued section runs too
+    if (p?.s.active?.lessonId === courseId) await this.sessions.stop(p.s, 'cancel');
+    else await this.sessions.stopWhere({ lessonId: courseId }, 'cancel');
   }
 
   /** Write one section's classes (when the learner reaches it, or asks). Queued behind other planning. */
@@ -244,6 +244,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
       () => undefined,
       (e) => this.log.error(`planning failed: ${(e as Error).stack ?? e}`),
     );
+    hold(p.chain);
     return p.chain;
   }
 
@@ -375,7 +376,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     const abort = new AbortController();
     let resolveDone!: () => void;
     const gen: Generation = { id: randomUUID(), lessonId: courseId, kind: 'plan', abort, done: new Promise((r) => (resolveDone = r)) };
-    s.active = gen;
+    await this.sessions.begin(s, gen);
     const { provider, lessonModel } = await this.llm.current();
     const status = (m: Omit<CourseStatusMessage, 'courseId' | 'provider' | 'sectionId'>) => s.sink.courseStatus?.({ courseId, sectionId, provider: provider.id, ...m });
     status({ state: 'thinking' });
@@ -463,7 +464,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
       droppedLines: proc.stats.dropped,
       error: error && error.code !== 'aborted' ? `${error.code}: ${error.message}` : undefined,
     });
-    if (s.active === gen) s.active = null;
+    await this.sessions.finish(s, gen);
     resolveDone();
     const aborted = abort.signal.aborted;
     return {
@@ -512,12 +513,13 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
       return { ok: true, lessonId: cls.lessonId, mode: generatingHere ? 'attached' : 'cached' };
     }
 
-    if (s.active) await this.sessions.stop(s, 'preempt');
+    await this.sessions.stop(s, 'preempt');
     const lessonId = randomUUID();
     await this.lessonService.createClassLesson({ lessonId, courseId: course.id, title: cls.title, language: course.language });
     await this.courses.updateClass(course.id, cls.id, { lessonId });
     const user = this.prompts.classLesson(await this.classContext(course, cls.id), await this.settings.profile());
     const run = this.lessonService.runClass(s, { lessonId, user }).catch((e) => this.log.error(`class generation failed: ${(e as Error).stack ?? e}`));
+    hold(run);
     this.running.add(run);
     void run.finally(() => this.running.delete(run));
     return { ok: true, lessonId, mode: 'generating' };
@@ -554,12 +556,14 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     await this.courses.updateClass(courseId, next.id, { lessonId });
     const user = this.prompts.classLesson(await this.classContext(course, next.id), await this.settings.profile());
     this.log.log(`prefetching "${next.title}"`);
-    void this.lessonService
-      .runClass(pf.ghost, { lessonId, user })
-      .catch((e) => this.log.error(`prefetch failed: ${(e as Error).stack ?? e}`))
-      .finally(() => {
-        if (this.prefetches.get(s.id) === pf) this.prefetches.delete(s.id);
-      });
+    hold(
+      this.lessonService
+        .runClass(pf.ghost, { lessonId, user })
+        .catch((e) => this.log.error(`prefetch failed: ${(e as Error).stack ?? e}`))
+        .finally(() => {
+          if (this.prefetches.get(s.id) === pf) this.prefetches.delete(s.id);
+        }),
+    );
     return { ok: true, classId: next.id, section };
   }
 

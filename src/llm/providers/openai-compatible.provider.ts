@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import { OpenAI } from 'openai';
 import { classifyHttpError, type LLMProvider, type LlmRequest, type LlmUsage } from '../llm.types.js';
 
 /** OpenAI, Gemini (OpenAI-compatible endpoint), OpenRouter, Ollama, LM Studio: baseURL + apiKey + model. */

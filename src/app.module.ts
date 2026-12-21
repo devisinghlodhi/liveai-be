@@ -1,7 +1,8 @@
 import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
 import { APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
-import { LocalTokenGuard } from './auth/local-token.js';
+import { LocalTokenGuard } from './auth/auth.js';
+import { AuthController } from './auth/auth.controller.js';
 import { CourseController } from './course/course.controller.js';
 import { CourseService } from './course/course.service.js';
 import { ApiController } from './http/api.controller.js';
@@ -17,7 +18,8 @@ import { StorageModule } from './storage/storage.module.js';
 import { SttController } from './stt/stt.controller.js';
 import { TtsController } from './tts/tts.controller.js';
 import { TtsService } from './tts/tts.service.js';
-import { TutorGateway } from './tutor/tutor.gateway.js';
+import { TutorController } from './tutor/tutor.controller.js';
+import { TutorService } from './tutor/tutor.service.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -33,7 +35,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     StorageModule,
   ],
-  controllers: [ApiController, CourseController, TtsController, SttController, ImageController, KeysController],
+  controllers: [ApiController, CourseController, TtsController, SttController, ImageController, KeysController, TutorController, AuthController],
   providers: [
     { provide: APP_GUARD, useClass: LocalTokenGuard },
     { provide: APP_PIPE, useClass: StandardSchemaValidationPipe },
@@ -45,7 +47,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     TtsService,
     ImageService,
     KeysService,
-    TutorGateway,
+    TutorService,
   ],
 })
 export class AppModule {}

@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { io } from 'socket.io-client';
-import { freshDataDir } from './helpers.js';
+import { vi } from 'vitest';
+import { freshDataDir, runAction as run } from './helpers.js';
 
 const dir = freshDataDir();
 const { AppModule } = await import('../src/app.module.js');
@@ -35,63 +35,40 @@ describe('API (e2e)', () => {
     await request(app.getHttpServer()).put('/settings').set('authorization', `Bearer ${token}`).send({ speed: 9 }).expect(400);
   });
 
-  it('rejects sockets without the token', async () => {
-    const s = io(`${url}/tutor`, { auth: { token: 'bad' }, transports: ['websocket'], reconnection: false });
-    const err = await new Promise<Error>((r) => s.on('connect_error', r));
-    expect(err.message).toBe('unauthorized');
-    s.close();
+  it('rejects actions without the token, unknown actions and bad payloads', async () => {
+    await request(app.getHttpServer()).post('/tutor/run').send({ sessionId: 'session-1', action: 'ask', payload: {} }).expect(401);
+    await request(app.getHttpServer()).post('/tutor/run').set('authorization', `Bearer ${token}`).send({ sessionId: 'x', action: 'ask' }).expect(400);
+    expect(await run(url, token, 'session-1', 'nope', {}).ack).toMatchObject({ ok: false, code: 'bad_request' });
+    expect(await run(url, token, 'session-1', 'ask', { text: '' }).ack).toMatchObject({ ok: false, code: 'bad_request' });
   });
 
-  it('streams a lesson over the socket, persists it and replays it on reconnect', async () => {
-    const s = io(`${url}/tutor`, { auth: { token }, transports: ['websocket'] });
-    const events: { seq: number; t: string; lessonId: string }[] = [];
-    s.on('lesson.event', (e) => events.push(e));
-    const joined = await new Promise<{ sessionId: string }>((r) => {
-      s.on('session.joined', r);
-      s.emit('session.join', {});
-    });
-    await new Promise<void>((r) => {
-      s.on('gen.status', (st: { state: string }) => st.state === 'done' && r());
-      s.emit('ask', { text: 'Explain DNS', mode: 'new' });
-    });
-    s.close();
+  it('streams a lesson in the reply, persists it and serves the missing tail', async () => {
+    const r = run(url, token, 'session-lesson', 'ask', { text: 'Explain DNS', mode: 'new' });
+    const messages = await r.done;
+    const events = messages.filter((m) => m.e === 'lesson.event').map((m) => m.d as { seq: number; t: string; lessonId: string });
     expect(events.at(-1)?.t).toBe('lesson_end');
+    expect(messages.at(-1)?.e).toBe('end');
     const lessonId = events[0].lessonId;
 
-    const res = await request(app.getHttpServer()).get(`/lessons/${lessonId}`).set('authorization', `Bearer ${token}`).expect(200);
+    const auth = { authorization: `Bearer ${token}` };
+    const res = await request(app.getHttpServer()).get(`/lessons/${lessonId}`).set(auth).expect(200);
     expect(res.body.events.length).toBe(events.length);
     expect(res.body.lesson.status).toBe('complete');
-
-    // reconnect with lastSeq: only the missing tail comes back
-    const s2 = io(`${url}/tutor`, { auth: { token }, transports: ['websocket'] });
-    const replay: { seq: number }[] = [];
-    s2.on('lesson.event', (e) => replay.push(e));
-    await new Promise((r) => {
-      s2.on('session.joined', r);
-      s2.emit('session.join', { sessionId: joined.sessionId, lessonId, lastSeq: 4 });
-    });
-    await new Promise((r) => setTimeout(r, 100));
-    s2.close();
-    expect(replay[0].seq).toBe(5);
-    expect(replay.length).toBe(events.length - 5);
+    const tail = await request(app.getHttpServer()).get(`/lessons/${lessonId}/events?after=4`).set(auth).expect(200);
+    expect(tail.body.status).toBe('complete');
+    expect(tail.body.events.length).toBe(events.length - 5);
+    expect(tail.body.events[0].seq).toBe(5);
   });
 
-  it('plans a course over the socket, then opens a class and tracks progress over REST', async () => {
+  it('plans a course in the reply, then opens a class and tracks progress over REST', async () => {
     const auth = { authorization: `Bearer ${token}` };
-    const s = io(`${url}/tutor`, { auth: { token }, transports: ['websocket'] });
-    const plan: { seq: number; event: { t: string } }[] = [];
-    s.on('course.event', (m) => plan.push(m));
-    await new Promise((r) => {
-      s.on('session.joined', r);
-      s.emit('session.join', {});
-    });
-    // bad request -> ack with ok false, nothing created
-    const bad = await s.emitWithAck('course.create', { request: { topic: 'x' } });
-    expect(bad).toMatchObject({ ok: false, code: 'bad_request' });
-    const done = new Promise<void>((r) => s.on('course.status', (st: { state: string; sectionId?: string }) => st.state === 'done' && st.sectionId && r()));
-    const created = await s.emitWithAck('course.create', { request: { topic: 'Rust', depth: 'essentials', classLength: 'short' } });
+    const sid = 'session-course';
+    expect(await run(url, token, sid, 'course.create', { request: { topic: 'x' } }).ack).toMatchObject({ ok: false, code: 'bad_request' });
+    const creating = run(url, token, sid, 'course.create', { request: { topic: 'Rust', depth: 'essentials', classLength: 'short' } });
+    const created = await creating.ack;
     expect(created).toMatchObject({ ok: true, courseId: expect.any(String) });
-    await done;
+    // the reply stays open for the outline and the first section's classes
+    const plan = (await creating.done).filter((m) => m.e === 'course.event').map((m) => m.d as { event: { t: string } });
     expect(plan[0].event.t).toBe('course_start');
     expect(plan.some((m) => m.event.t === 'course_end')).toBe(true);
     expect(plan.at(-1)?.event.t).toBe('section_end');
@@ -101,15 +78,15 @@ describe('API (e2e)', () => {
     expect(detail.body).toMatchObject({ status: 'ready', title: 'Rust: a guided course' });
     expect(detail.body.classes.length).toBe(6);
     expect(detail.body.totalMinutes).toBe(150);
-    expect(await s.emitWithAck('course.section', { courseId: created.courseId, sectionId: 'sec2' })).toEqual({ ok: true, state: 'planning' });
+    const section = run(url, token, sid, 'course.section', { courseId: id, sectionId: 'sec2' });
+    expect(await section.ack).toEqual({ ok: true, state: 'planning' });
+    await section.done;
     expect((await request(app.getHttpServer()).get('/courses').set(auth).expect(200)).body.some((c: { id: string }) => c.id === id)).toBe(true);
 
-    const classDone = new Promise<void>((r) => s.on('gen.status', (st: { state: string }) => st.state === 'done' && r()));
-    const opened = await s.emitWithAck('class.open', { courseId: id, classId: 'sec1-c1' });
-    expect(opened).toMatchObject({ ok: true, mode: 'generating' });
-    await classDone;
-    expect(await s.emitWithAck('class.open', { courseId: id, classId: 'nope' })).toMatchObject({ ok: false, code: 'not_found' });
-    s.close();
+    const opening = run(url, token, sid, 'class.open', { courseId: id, classId: 'sec1-c1' });
+    expect(await opening.ack).toMatchObject({ ok: true, mode: 'generating' });
+    expect((await opening.done).filter((m) => m.e === 'gen.status').at(-1)?.d).toMatchObject({ state: 'done' });
+    expect(await run(url, token, sid, 'class.open', { courseId: id, classId: 'nope' }).ack).toMatchObject({ ok: false, code: 'not_found' });
 
     const completed = await request(app.getHttpServer()).post(`/courses/${id}/classes/sec1-c1/complete`).set(auth).expect(200);
     expect(completed.body.next.id).toBe('sec1-c2');
@@ -122,5 +99,52 @@ describe('API (e2e)', () => {
     await request(app.getHttpServer()).get('/courses').expect(401);
     await request(app.getHttpServer()).delete(`/courses/${id}`).set(auth).expect(200);
     await request(app.getHttpServer()).get(`/courses/${id}`).set(auth).expect(404);
+  });
+
+  describe('two copies of the server on one database', () => {
+    let other: INestApplication;
+    let url2: string;
+    beforeAll(async () => {
+      const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+      other = mod.createNestApplication();
+      await other.listen(0, '127.0.0.1');
+      url2 = await other.getUrl();
+    });
+    afterAll(() => other.close());
+    const slow = (ms: number) => request(app.getHttpServer()).put('/settings').set('authorization', `Bearer ${token}`).send({ mockDelayMs: ms }).expect(200);
+
+    /** Starts a slow lesson on the first copy; resolves once a few events are out. */
+    async function startLesson(sid: string) {
+      const r = run(url, token, sid, 'ask', { text: 'Explain DNS', mode: 'new' });
+      await vi.waitFor(() => expect(r.messages.filter((m) => m.e === 'lesson.event').length).toBeGreaterThan(3), { timeout: 5000 });
+      return { r, lessonId: (r.messages.find((m) => m.e === 'lesson.event')!.d as { lessonId: string }).lessonId };
+    }
+
+    it('one can follow and cancel a lesson the other is writing', async () => {
+      await slow(300);
+      const { r, lessonId } = await startLesson('session-two');
+      const auth = { authorization: `Bearer ${token}` };
+      const seen = await request(other.getHttpServer()).get(`/lessons/${lessonId}/events?after=-1`).set(auth).expect(200);
+      expect(seen.body.status).toBe('generating');
+      expect(seen.body.events.length).toBeGreaterThan(1);
+
+      expect(await run(url2, token, 'session-two', 'cancel', { lessonId }).ack).toMatchObject({ ok: true });
+      expect((await r.done).filter((m) => m.e === 'gen.status').at(-1)?.d).toMatchObject({ state: 'cancelled' });
+      expect((await request(other.getHttpServer()).get(`/lessons/${lessonId}`).set(auth)).body.lesson.status).toBe('incomplete');
+    });
+
+    it('a new question on one stops the lesson on the other, and their events never collide', async () => {
+      await slow(300);
+      const { r, lessonId } = await startLesson('session-three');
+      const asked = run(url2, token, 'session-three', 'ask', { text: 'What is a resolver?', mode: 'followup', position: { lessonId } });
+      await r.done;
+      await slow(0);
+      await asked.done;
+      const { body } = await request(app.getHttpServer()).get(`/lessons/${lessonId}`).set('authorization', `Bearer ${token}`).expect(200);
+      const seqs = (body.events as { seq: number }[]).map((e) => e.seq);
+      expect(seqs).toEqual(seqs.map((_, i) => i));
+      const streamed = [...r.messages, ...asked.messages].filter((m) => m.e === 'lesson.event').map((m) => m.d as { seq: number; lessonId: string });
+      expect(new Set(streamed.filter((e) => e.lessonId === lessonId).map((e) => e.seq)).size).toBe(seqs.length);
+    });
   });
 });

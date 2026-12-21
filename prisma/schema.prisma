@@ -166,3 +166,29 @@ model CourseClass {
 
   @@id([courseId, id])
 }
+
+
+/// A generation that is running right now. When hosted, any copy of the server can answer a request, so a new
+/// question or a cancel reaches the copy that is writing the lesson through this row.
+model Generation {
+  id          String   @id
+  sessionId   String
+  /// the lesson (or course, for plans) being written
+  lessonId    String
+  kind        String
+  heartbeatAt DateTime @default(now())
+  /// set by another request to ask for a stop: cancel | preempt
+  cancel      String?
+
+  @@index([sessionId])
+  @@index([lessonId])
+}
+
+/// Voice clips and pictures when hosted (there is no lasting disk). On your own computer they are files in data/.
+model StoredFile {
+  name   String   @id
+  bytes  Bytes
+  usedAt DateTime @default(now())
+
+  @@index([usedAt])
+}

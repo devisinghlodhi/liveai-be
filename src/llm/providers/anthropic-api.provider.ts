@@ -1,4 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
+import { Anthropic } from '@anthropic-ai/sdk';
 import { classifyHttpError, LlmError, type LLMProvider, type LlmRequest, type LlmUsage } from '../llm.types.js';
 
 /** Claude with an API key (saved in Settings, or TUTOR_ANTHROPIC_API_KEY): messages.stream(), usage reported per lesson. */

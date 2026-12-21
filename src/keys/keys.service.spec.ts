@@ -1,6 +1,6 @@
 import { KeysService } from './keys.service.js';
 
-const keys = (value: string) => ({ get: () => value }) as never;
+const keys = (value: string) => ({ get: () => value, refresh: async () => undefined }) as never;
 const llm = {} as never;
 const json = (status: number, body: object) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 

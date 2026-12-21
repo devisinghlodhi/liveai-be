@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
@@ -27,7 +27,7 @@ const rowKey = (id: ApiKeyId) => `apiKey.${id}`;
 
 /**
  * API keys saved from Settings. Encrypted (AES-256-GCM) with a key file kept beside the database
- * (data/secret.key, readable by the owner only), so a copied database alone doesn't reveal them.
+ * (data/secret.key, readable by the owner only; hosted: derived from APP_SECRET), so a copied database alone doesn't reveal them.
  * Keys are never returned to the browser and never logged: callers get the value, the UI gets a status.
  */
 @Injectable()
@@ -40,6 +40,11 @@ export class ApiKeysService implements OnModuleInit {
 
   async onModuleInit() {
     await this.load();
+  }
+
+  /** Hosted, another copy of the server may have saved or removed a key: read them again. */
+  async refresh() {
+    if (env.remoteDb) await this.load();
   }
 
   /** The key in use: the one saved in Settings, else the .env one, else ''. */
@@ -79,6 +84,7 @@ export class ApiKeysService implements OnModuleInit {
 
   private async load() {
     const rows = await this.db.setting.findMany({ where: { key: { in: API_KEY_IDS.map(rowKey) } } });
+    for (const id of API_KEY_IDS) if (!rows.some((r) => r.key === rowKey(id))) this.saved.delete(id);
     for (const row of rows) {
       const id = row.key.slice('apiKey.'.length) as ApiKeyId;
       try {
@@ -96,6 +102,7 @@ export class ApiKeysService implements OnModuleInit {
 
   private key(): Buffer {
     if (this.secret) return this.secret;
+    if (env.appSecret) return (this.secret = Buffer.from(hkdfSync('sha256', env.appSecret, '', 'liveai api keys', 32)));
     const file = join(env.dataDir, 'secret.key');
     if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString('base64'), { mode: 0o600 });
     try {

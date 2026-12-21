@@ -20,6 +20,7 @@ export class KeysService {
   ) {}
 
   async check(id: ApiKeyId): Promise<KeyCheck> {
+    await this.keys.refresh();
     const key = this.keys.get(id);
     if (!key) return { ok: false, detail: 'No key saved' };
     try {

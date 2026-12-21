@@ -1,16 +1,31 @@
 import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..', '..');
+/** Running on Vercel: no lasting disk, and many short-lived copies of the server. */
+const hosted = !!process.env.VERCEL;
 const abs = (p: string) => (isAbsolute(p) ? p : join(root, p));
+
+const dataDir = hosted ? join(tmpdir(), 'liveai') : abs(process.env.DATA_DIR ?? 'data');
+const databaseUrl = process.env.DATABASE_URL ?? process.env.TURSO_DATABASE_URL ?? `file:${join(dataDir, 'tutor.db')}`;
 
 /** Process configuration. API keys here are fallbacks: keys saved in Settings (encrypted in the DB) win. Never sent to the browser. */
 export const env = {
   port: Number(process.env.PORT ?? 4000),
   host: process.env.HOST ?? '127.0.0.1',
-  webOrigins: (process.env.WEB_ORIGINS ?? 'http://127.0.0.1:3000,http://localhost:3000').split(',').map((s) => s.trim()),
-  dataDir: abs(process.env.DATA_DIR ?? 'data'),
-  databaseUrl: process.env.DATABASE_URL ?? `file:${join(abs(process.env.DATA_DIR ?? 'data'), 'tutor.db')}`,
+  webOrigins: (process.env.WEB_ORIGINS ?? 'http://127.0.0.1:3000,http://localhost:3000').split(',').map((s) => s.trim().replace(/\/+$/, '')),
+  hosted,
+  dataDir,
+  databaseUrl,
+  /** A libSQL database over the network (Turso) instead of a local SQLite file. DATABASE_DRIVER=libsql runs that mode on a file, for tests. */
+  remoteDb: /^(libsql|https?|wss?):/.test(databaseUrl) || process.env.DATABASE_DRIVER === 'libsql',
+  databaseToken: process.env.TURSO_AUTH_TOKEN ?? '',
+
+  /** Sign-in: with a password set, the web app asks for it; without one, only this computer can use the API. */
+  appPassword: process.env.APP_PASSWORD ?? '',
+  /** Signs sign-ins and encrypts saved API keys when hosted. */
+  appSecret: process.env.APP_SECRET ?? '',
   ttsCacheMaxBytes: Number(process.env.TTS_CACHE_MAX_BYTES ?? 2 * 1024 ** 3),
 
   /** Key for the anthropic-api provider. Deliberately NOT ANTHROPIC_API_KEY (see the Agent SDK note). */
@@ -29,5 +44,17 @@ export const env = {
   firstLineTimeoutMs: Number(process.env.FIRST_LINE_TIMEOUT_MS ?? 20_000),
   maxPromptChars: Number(process.env.MAX_PROMPT_CHARS ?? 60_000),
 };
+
+/** What must be set before the API may be reachable from the internet. Empty when all is well. */
+export function configProblems(e: Pick<typeof env, 'hosted' | 'remoteDb' | 'appPassword' | 'appSecret'>): string[] {
+  const out: string[] = [];
+  if (e.hosted && !e.remoteDb) out.push('TURSO_DATABASE_URL is not set: a hosted copy has no disk to keep the database on');
+  if (e.hosted && !e.appPassword) out.push('APP_PASSWORD is not set: anyone could use the API and spend your credit');
+  if (e.appPassword && e.appPassword.length < 12) out.push('APP_PASSWORD must have at least 12 characters');
+  if (e.appPassword && e.appSecret.length < 32) out.push('APP_SECRET must have at least 32 characters (openssl rand -base64 32)');
+  return out;
+}
+const problems = configProblems(env);
+if (problems.length) throw new Error(`Not starting:\n- ${problems.join('\n- ')}`);
 
 mkdirSync(env.dataDir, { recursive: true });

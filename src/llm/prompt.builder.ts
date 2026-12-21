@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import { fixtures } from '@liveai/fixtures';
 import {
@@ -64,7 +63,8 @@ export class PromptBuilder {
   /** Teacher system prompt: role, how to teach, protocol, catalog generated from the zod schemas, two few-shot lessons. */
   system(): string {
     if (this.systemCache) return this.systemCache;
-    const template = readFileSync(join(import.meta.dirname, 'prompts', 'teacher.md'), 'utf8');
+    // this form of the path tells Vercel's bundler to include the file
+    const template = readFileSync(new URL('./prompts/teacher.md', import.meta.url), 'utf8');
     const examples = [fixtures.seasons, fixtures.dns].map((f) => `Question: "Explain ${f.title}"\n${f.ndjson.trim()}`).join('\n\n');
     this.systemCache = template.replace('{{CATALOG}}', componentCatalog()).replace('{{CHEATSHEET}}', protocolCheatSheet()).replace('{{EXAMPLES}}', examples);
     return this.systemCache;
@@ -74,7 +74,7 @@ export class PromptBuilder {
 
   /** Planner system prompt (course plans). */
   plannerSystem(): string {
-    this.plannerCache ??= readFileSync(join(import.meta.dirname, 'prompts', 'planner.md'), 'utf8');
+    this.plannerCache ??= readFileSync(new URL('./prompts/planner.md', import.meta.url), 'utf8');
     return this.plannerCache;
   }
 

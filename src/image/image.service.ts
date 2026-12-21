@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { BoardImage } from '@liveai/protocol';
 import { env } from '../config/env.js';
+import { DiskFileStore, FILE_STORE, type FileStore } from '../storage/file-store.js';
 
-const DIR = join(env.dataDir, 'images');
-const INDEX = join(DIR, 'index.json');
+const INDEX = 'images/index.json';
 /** Bump when the way pictures are chosen changes: older answers are looked up again (files already saved are reused). */
 const INDEX_VERSION = 2;
 /** Wikimedia asks automated clients for a descriptive User-Agent; a generic one, no personal details. */
@@ -54,10 +52,17 @@ export class ImageService {
   /** After a 429, no requests until this time (Retry-After). */
   private coolUntil = 0;
 
-  constructor() {
-    mkdirSync(DIR, { recursive: true });
+  private loaded = false;
+
+  constructor(@Optional() @Inject(FILE_STORE) private readonly store: FileStore = new DiskFileStore()) {}
+
+  /** Read the index once; hosted, every time, since another copy of the server may have added to it. */
+  private async load() {
+    if (this.loaded && !env.remoteDb) return;
+    this.loaded = true;
     try {
-      const saved = existsSync(INDEX) ? (JSON.parse(readFileSync(INDEX, 'utf8')) as Partial<IndexFile>) : null;
+      const bytes = await this.store.read(INDEX);
+      const saved = bytes ? (JSON.parse(bytes.toString('utf8')) as Partial<IndexFile>) : null;
       // an index from an older way of choosing is dropped (its answers may be wrong); flags are kept
       if (saved?.v === INDEX_VERSION) this.index = { v: INDEX_VERSION, entries: saved.entries ?? {}, blocked: saved.blocked ?? {} };
     } catch {
@@ -65,22 +70,24 @@ export class ImageService {
     }
   }
 
-  filePath(name: string): string | null {
-    return IMAGE_FILE_RE.test(name) && existsSync(join(DIR, name)) ? join(DIR, name) : null;
+  async file(name: string): Promise<Buffer | null> {
+    return IMAGE_FILE_RE.test(name) ? this.store.read(`images/${name}`) : null;
   }
 
-  resolve(query: string, subject?: string): Promise<BoardImage | null> {
+  async resolve(query: string, subject?: string): Promise<BoardImage | null> {
+    await this.load();
     const key = keyOf(query, subject);
     const hit = this.index.entries[key];
-    if (hit && (hit.image ? this.filePath(hit.image.file) : Date.now() - hit.at < MISS_RETRY_MS)) return Promise.resolve(hit.image);
+    if (hit && (hit.image ? await this.file(hit.image.file) : Date.now() - hit.at < MISS_RETRY_MS)) return hit.image;
     let p = this.inflight.get(key);
     if (!p) {
       // only a real answer is remembered: a failed search (Commons busy, offline) is tried again next time
       p = this.find(query.trim(), subject?.trim(), new Set(this.index.blocked[key] ?? []))
         .then(
-          (image) => {
+          async (image) => {
+            await this.load();
             this.index.entries[key] = { at: Date.now(), image };
-            this.save();
+            await this.save();
             return image;
           },
           (e: Error) => {
@@ -96,18 +103,19 @@ export class ImageService {
 
   /** The learner says this picture is wrong for this subject: never use it for it again, and find the next best. */
   async report(query: string, subject: string | undefined, source: string): Promise<BoardImage | null> {
+    await this.load();
     const key = keyOf(query, subject);
     const blocked = new Set(this.index.blocked[key] ?? []);
     blocked.add(source);
     this.index.blocked[key] = [...blocked].slice(-50);
     delete this.index.entries[key];
-    this.save();
+    await this.save();
     this.log.log(`picture flagged as wrong for "${key}": ${source}`);
     return this.resolve(query, subject);
   }
 
   private save() {
-    writeFileSync(INDEX, JSON.stringify(this.index));
+    return this.store.write(INDEX, Buffer.from(JSON.stringify(this.index)));
   }
 
   private async find(query: string, subject: string | undefined, blocked: Set<string>): Promise<BoardImage | null> {
@@ -236,7 +244,7 @@ export class ImageService {
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > MAX_BYTES) return null;
     const file = `${createHash('sha1').update(src).digest('hex').slice(0, 24)}.${ext}`;
-    writeFileSync(join(DIR, file), bytes);
+    await this.store.write(`images/${file}`, bytes);
     return { file };
   }
 }

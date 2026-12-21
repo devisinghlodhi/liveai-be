@@ -1,8 +1,8 @@
 import { Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Res } from '@nestjs/common';
 import { z } from 'zod';
 import type { Response } from 'express';
-import { Public } from '../auth/local-token.js';
-import { IMAGE_FILE_RE, ImageService } from './image.service.js';
+import { Public } from '../auth/auth.js';
+import { ImageService } from './image.service.js';
 
 const query = z.string().trim().min(2).max(120);
 const subject = query.optional();
@@ -31,10 +31,11 @@ export class ImageController {
    */
   @Public()
   @Get('file/:name')
-  file(@Param('name') name: string, @Res() res: Response) {
-    const path = IMAGE_FILE_RE.test(name) ? this.images.filePath(name) : null;
-    if (!path) throw new NotFoundException();
+  async file(@Param('name') name: string, @Res() res: Response) {
+    const bytes = await this.images.file(name);
+    if (!bytes) throw new NotFoundException();
     res.setHeader('cache-control', 'public, max-age=31536000, immutable');
-    res.sendFile(path);
+    res.type(name.split('.').pop()!);
+    res.end(bytes);
   }
 }

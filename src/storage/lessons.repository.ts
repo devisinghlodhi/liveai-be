@@ -75,12 +75,6 @@ export class LessonsRepository {
     return r._max.seq ?? -1;
   }
 
-  /** Lessons left "generating" by a crash or restart become "incomplete". */
-  async markInterrupted() {
-    const r = await this.db.lesson.updateMany({ where: { status: 'generating' }, data: { status: 'incomplete' } });
-    return r.count;
-  }
-
   addQuestion(q: { id: string; lessonId: string | null; position?: object; transcript: string; intent?: string; latencyMs?: number }) {
     return this.db.question.create({ data: q });
   }

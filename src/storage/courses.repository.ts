@@ -68,16 +68,12 @@ export class CoursesRepository {
 
   async updateSection(courseId: string, id: string, data: Partial<{ status: SectionState; minutes: number }>) {
     await this.db.courseSection.updateMany({ where: { courseId, id }, data });
+    // counts as activity, so the section isn't taken for abandoned before its generation starts
+    if (data.status === 'planning') await this.db.course.updateMany({ where: { id: courseId }, data: { updatedAt: new Date() } });
   }
 
   getSection(courseId: string, id: string) {
     return this.db.courseSection.findUnique({ where: { courseId_id: { courseId, id } } });
-  }
-
-  /** Sections left "planning" by a crash or restart can be planned again. */
-  async resetPlanningSections() {
-    const r = await this.db.courseSection.updateMany({ where: { status: 'planning' }, data: { status: 'failed' } });
-    return r.count;
   }
 
   /** Classes are ordered by section, then by position in the section (sections are written in any order). */

@@ -2,12 +2,25 @@ import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { LLM_PROVIDERS, type LlmProviderId, type ProviderHealth } from '@liveai/protocol';
 import { ApiKeysService } from '../storage/api-keys.service.js';
 import { SettingsService } from '../storage/settings.service.js';
-import type { LLMProvider } from './llm.types.js';
+import { env } from '../config/env.js';
+import { LlmError, type LLMProvider } from './llm.types.js';
 import { AnthropicApiProvider } from './providers/anthropic-api.provider.js';
 import { GeminiProvider } from './providers/gemini.provider.js';
-import { ClaudeAgentSdkProvider } from './providers/claude-agent-sdk.provider.js';
 import { MockProvider } from './providers/mock.provider.js';
 import { OpenAICompatibleProvider } from './providers/openai-compatible.provider.js';
+
+// Claude Code runs on your own computer with your own login: hosted, neither exists, and the package isn't installed
+const agentSdkModule = './providers/claude-agent-sdk.provider.js';
+const agentSdk = env.hosted ? null : ((await import(agentSdkModule)) as { ClaudeAgentSdkProvider: new (model: () => string) => LLMProvider });
+const NOT_HOSTED = 'Works only on your own computer. Choose Gemini or a Claude API key here.';
+const hostedAgentSdk: LLMProvider = {
+  id: 'claude-agent-sdk',
+  health: async () => ({ ok: false, configured: false, detail: NOT_HOSTED }),
+  // eslint-disable-next-line require-yield
+  async *stream() {
+    throw new LlmError('unavailable', NOT_HOSTED, false);
+  },
+};
 
 /** All model access goes through here. Switching providers is a setting change, not a code change. */
 @Injectable()
@@ -18,10 +31,10 @@ export class LlmRegistry implements OnApplicationShutdown {
 
   constructor(
     private readonly settings: SettingsService,
-    keys: ApiKeysService,
+    private readonly keys: ApiKeysService,
   ) {
     this.providers = {
-      'claude-agent-sdk': new ClaudeAgentSdkProvider(() => this.settingsSnapshot.lessonModel),
+      'claude-agent-sdk': agentSdk ? new agentSdk.ClaudeAgentSdkProvider(() => this.settingsSnapshot.lessonModel) : hostedAgentSdk,
       'anthropic-api': new AnthropicApiProvider(() => keys.get('anthropic'), () => this.settingsSnapshot.lessonModel),
       'openai-compatible': new OpenAICompatibleProvider(() => ({ baseURL: this.settingsSnapshot.openaiBaseUrl, model: this.settingsSnapshot.openaiModel }), () => keys.get('openai-compatible')),
       gemini: new GeminiProvider(() => keys.get('gemini'), () => this.settingsSnapshot.geminiModel),
@@ -31,7 +44,7 @@ export class LlmRegistry implements OnApplicationShutdown {
 
   /** The selected provider and the models to use for lessons and quick answers. */
   async current(): Promise<{ provider: LLMProvider; lessonModel?: string; quickModel?: string }> {
-    const s = await this.settings.get();
+    const [s] = await Promise.all([this.settings.get(), this.keys.refresh()]);
     this.settingsSnapshot = s;
     const provider = this.providers[s.llmProvider];
     if (s.llmProvider === 'openai-compatible') return { provider, lessonModel: s.openaiModel, quickModel: s.openaiModel };
@@ -45,6 +58,7 @@ export class LlmRegistry implements OnApplicationShutdown {
   }
 
   async health(): Promise<ProviderHealth[]> {
+    await this.keys.refresh();
     this.settingsSnapshot = await this.settings.get();
     return Promise.all(
       LLM_PROVIDERS.map(async (id) => {

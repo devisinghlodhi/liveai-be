@@ -9,8 +9,9 @@ async function bootstrap() {
   });
   app.enableCors({ origin: env.webOrigins, credentials: true, exposedHeaders: ['x-tts-cache'] });
   app.enableShutdownHooks();
-  // localhost only: never listen on a public interface
-  await app.listen(env.port, env.host);
+  // on your own computer: localhost only, never a public interface
+  if (env.hosted) await app.listen(env.port);
+  else await app.listen(env.port, env.host);
   const log = new Logger('Bootstrap');
   log.log(`AI Visual Tutor API on http://${env.host}:${env.port} (data: ${env.dataDir})`);
   if (env.anthropicApiKeyInEnv) log.warn('ANTHROPIC_API_KEY is set. The claude-agent-sdk provider strips it so it uses your Claude login; use TUTOR_ANTHROPIC_API_KEY for the anthropic-api provider.');

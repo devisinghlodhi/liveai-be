@@ -15,7 +15,8 @@ export class KeysController {
   ) {}
 
   @Get('keys')
-  list() {
+  async list() {
+    await this.keys.refresh();
     return this.keys.status();
   }
 

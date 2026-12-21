@@ -16,6 +16,8 @@ import { env } from '../config/env.js';
 import { LlmRegistry } from '../llm/llm.registry.js';
 import { firstLineTimeout, LlmError, type LLMProvider } from '../llm/llm.types.js';
 import { PROMPT_VERSION, PromptBuilder } from '../llm/prompt.builder.js';
+import { GenerationsRepository } from '../storage/generations.repository.js';
+import { hold } from '../tutor/run-context.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
 import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
@@ -43,11 +45,12 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     private readonly settings: SettingsService,
     private readonly usage: UsageService,
     private readonly sessions: SessionService,
+    private readonly generations: GenerationsRepository,
   ) {}
 
   async onApplicationBootstrap() {
-    const n = await this.lessons.markInterrupted();
-    if (n) this.log.warn(`${n} lesson(s) were generating when the API stopped; marked incomplete`);
+    const n = await this.generations.reconcile();
+    if (n) this.log.warn(`${n} lesson(s) or plans were being written when the API stopped; they can be continued`);
   }
 
   /** Graceful shutdown: abort active streams and mark their lessons incomplete. */
@@ -68,9 +71,10 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
       return;
     }
 
-    const wasGenerating = !!(s.active && lesson && s.active.lessonId === lesson.id && s.active.kind !== 'followup');
+    const active = await this.sessions.running(s);
+    const wasGenerating = !!(active && lesson && active.lessonId === lesson.id && active.kind !== 'followup');
     // one LLM stream per session: a new question preempts the current generation
-    if (s.active) await this.sessions.stop(s, 'preempt');
+    await this.sessions.stop(s, 'preempt', lesson?.id);
 
     if (!lesson) return this.startLesson(s, p.text, p.requestId);
     const questionId = randomUUID();
@@ -80,12 +84,13 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     // an aside interrupted the lesson's generation: carry on generating it
     if (wasGenerating && !result.error && (result.intent === 'aside' || result.intent === 'chat') && !s.active) {
       const after = await this.lessons.get(lesson.id);
-      if (after && after.status !== 'complete') void this.continueLesson(s, lesson.id);
+      if (after && after.status !== 'complete') hold(this.continueLesson(s, lesson.id));
     }
   }
 
   async cancel(s: TutorSession, lessonId: string) {
     if (s.active?.lessonId === lessonId) await this.sessions.stop(s, 'cancel');
+    else await this.sessions.stopWhere({ lessonId }, 'cancel');
   }
 
   /* ------------------------------------------------------------ flows */
@@ -190,7 +195,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
 
   /** "Continue generating": resume from the outline after the last generated scene. */
   async continueLesson(s: TutorSession, lessonId: string) {
-    if (s.active) await this.sessions.stop(s, 'preempt');
+    await this.sessions.stop(s, 'preempt', lessonId);
     const lesson = await this.lessons.get(lessonId);
     if (!lesson) return s.sink.error({ code: 'not_found', message: 'Lesson not found', retryable: false });
     const { provider, lessonModel } = await this.llm.current();
@@ -250,7 +255,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     const abort = new AbortController();
     let resolveDone!: () => void;
     const gen: Generation = { id: randomUUID(), lessonId: o.lessonId, kind: o.kind, abort, done: new Promise((r) => (resolveDone = r)) };
-    s.active = gen;
+    await this.sessions.begin(s, gen);
     const started = Date.now();
     let ttftMs: number | undefined;
     let firstLineMs: number | undefined;
@@ -402,7 +407,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
       error: error && error.code !== 'aborted' ? `${error.code}: ${error.message}` : aborted ? `aborted (${gen.reason})` : undefined,
     });
 
-    if (s.active === gen) s.active = null;
+    await this.sessions.finish(s, gen);
     resolveDone();
 
     if (error && error.code !== 'aborted') {

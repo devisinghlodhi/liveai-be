@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nestjs",
+  "installCommand": "node scripts/standalone-install.mjs",
+  "buildCommand": "npx prisma generate && node scripts/migrate-hosted.mjs"
+}

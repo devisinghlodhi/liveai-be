@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { readdir, stat, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { TtsProviderId, TtsRequest } from '@liveai/protocol';
 import { env } from '../config/env.js';
+import { FILE_STORE, type FileStore } from '../storage/file-store.js';
 import { ApiKeysService } from '../storage/api-keys.service.js';
 
 export interface Voice {
@@ -139,7 +140,10 @@ export class TtsService {
   private inflight = new Map<string, Promise<{ audio: Buffer; type: string; cached: boolean }>>();
   private writes = 0;
 
-  constructor(keys: ApiKeysService) {
+  constructor(
+    private readonly keys: ApiKeysService,
+    @Inject(FILE_STORE) private readonly files: FileStore,
+  ) {
     this.adapters = {
       kokoro: new KokoroAdapter(),
       openai: new OpenAiTtsAdapter(() => keys.get('openai')),
@@ -165,15 +169,13 @@ export class TtsService {
   }
 
   private async doSynth(k: string, req: TtsRequest & { provider: TtsProviderId; voice: string }, speed: number) {
-    const file = join(this.dir, `${k}.mp3`);
-    try {
-      const audio = await readFile(file);
-      const now = new Date();
-      void utimes(file, now, now).catch(() => {});
-      return { audio, type: 'audio/mpeg', cached: true };
-    } catch {
-      /* miss */
+    const name = `tts-cache/${k}.mp3`;
+    const saved = await this.files.read(name);
+    if (saved) {
+      if (!env.remoteDb) void utimes(join(env.dataDir, name), new Date(), new Date()).catch(() => {});
+      return { audio: saved, type: 'audio/mpeg', cached: true };
     }
+    await this.keys.refresh();
     const adapter = this.adapters[req.provider];
     if (!adapter) throw new ServiceUnavailableException(`no server TTS for provider "${req.provider}"`);
     let out: { audio: Buffer; type: string };
@@ -182,12 +184,13 @@ export class TtsService {
     } catch (e) {
       throw new ServiceUnavailableException(`${req.provider} TTS failed: ${(e as Error).message}`);
     }
-    await writeFile(file, out.audio).catch((e) => this.log.warn(`cache write failed: ${(e as Error).message}`));
-    if (++this.writes % 50 === 0) void this.evict();
+    await this.files.write(name, out.audio).catch((e) => this.log.warn(`cache write failed: ${(e as Error).message}`));
+    if (++this.writes % 50 === 0 && !env.remoteDb) void this.evict();
     return { ...out, cached: false };
   }
 
   async voices(provider: TtsProviderId): Promise<Voice[]> {
+    await this.keys.refresh();
     try {
       return (await this.adapters[provider]?.voices()) ?? [];
     } catch (e) {
