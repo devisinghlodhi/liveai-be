@@ -1,126 +1,102 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# AI Visual Tutor: API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+The backend of **AI Visual Tutor**, an AI teacher that explains any topic out loud while drawing it on a board. This API plans and writes the lessons, answers questions in the middle of a lesson, builds courses, and stores everything.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+**[Try it live](https://mylivetutor.vercel.app)** · [Web app repo](https://github.com/devisinghlodhi/liveai-fe)
 
-## Description
+![A lesson in the web app](https://raw.githubusercontent.com/devisinghlodhi/liveai-fe/main/docs/classroom.jpg)
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## What it does
 
-## Project setup
+- **Streams lessons.** The model's output is checked and repaired line by line, then sent as small events, so teaching starts before the lesson is finished.
+- **Answers interruptions.** A question gets its own side-note answer, and the lesson carries on from where it was.
+- **Plans courses.** Sections and classes for a topic, level and class length. Each class is written when it is needed.
+- **Works with several AI models.** Gemini, Claude, and any OpenAI-compatible service, including Ollama and LM Studio.
+- **Reuses finished work.** The same question, level and language is served from saved lessons without calling the model again.
+- **Keeps browsers separate, with no accounts.** Online, each browser has its own library, settings and keys.
+- **Protects API keys.** Keys saved in Settings are encrypted in the database and never sent back to the browser.
+
+## Built with
+
+NestJS 12, TypeScript, Prisma 7, SQLite (Turso when hosted), Zod, Vitest, the Claude Agent SDK, and the Anthropic and OpenAI SDKs.
+
+## Run it on your computer
+
+The two repos share a small package (`@liveai/protocol`), so they are installed together from one parent folder. You need **Node 22.12+**, **pnpm** and git. This was tested with Node 26 and pnpm 12.
 
 ```bash
-$ pnpm install
+mkdir ai-visual-tutor && cd ai-visual-tutor
+git clone https://github.com/devisinghlodhi/liveai-fe.git
+git clone https://github.com/devisinghlodhi/liveai-be.git
+
+cat > pnpm-workspace.yaml <<'YAML'
+packages:
+  - liveai-fe
+  - liveai-be
+  - liveai-be/vendor/*
+allowBuilds:
+  better-sqlite3: true
+  prisma: true
+  '@prisma/engines': true
+YAML
+
+pnpm install
+cp liveai-be/.env.example liveai-be/.env
+
+pnpm --filter liveai-be dev     # API on http://127.0.0.1:4000
+pnpm --filter liveai-fe dev     # in a second terminal: web on http://127.0.0.1:3000
 ```
 
-## Compile and run the project
+The first run creates the SQLite database in `data/`.
+
+## Choose a teacher
+
+Pick one in the web app under **Settings**. You can paste API keys there, or put them in `.env`.
+
+| Teacher | What it needs |
+| --- | --- |
+| Free default teacher | `GEMINI_API_KEY` on the server |
+| Gemini | A Gemini API key |
+| Claude (Claude Code login) | Claude Code installed and logged in. Only on your own computer. Don't set `ANTHROPIC_API_KEY` |
+| Claude (API key) | An Anthropic API key, or `TUTOR_ANTHROPIC_API_KEY` |
+| OpenAI-compatible | A base URL and model, plus a key if the service needs one |
+| Mock | Nothing. Replays hand-written lessons for free |
+
+**Voices:** the browser's own voice by default, or Kokoro (on your own computer), OpenAI or ElevenLabs. Every option is listed in [.env.example](.env.example).
+
+## Main routes
+
+| Route | Purpose |
+| --- | --- |
+| `POST /tutor/run` | Streams a lesson, an answer or a course plan |
+| `/lessons` | Saved lessons, their events and playback position |
+| `/courses` | Courses, classes and progress |
+| `/settings`, `/keys`, `/providers/health` | Preferences, API keys and model checks |
+| `/tts`, `/stt`, `/images` | Voice, speech recognition and pictures |
+| `GET /health` | Is the API running? |
+
+## Folders
+
+```
+src/tutor/    the streaming endpoint
+src/lesson/   writing lessons and answering questions
+src/course/   course planning
+src/llm/      AI models and prompts
+src/tts/      voices
+src/storage/  database, settings, keys and reuse
+src/learner/  a separate space for each browser
+prisma/       schema and migrations
+vendor/       built copies of the shared packages
+```
+
+## Checks
 
 ```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+pnpm --filter liveai-be test        # unit and end-to-end tests
+pnpm --filter liveai-be typecheck
+pnpm --filter liveai-be lint
 ```
 
-## Run tests
+## Deploy
 
-```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
-```
-
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+It runs on Vercel with a Turso database. See [DEPLOY.md](DEPLOY.md).
