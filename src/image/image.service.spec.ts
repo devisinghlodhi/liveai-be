@@ -34,7 +34,6 @@ function fakeWeb(opts: { article?: Record<string, unknown> | null; lead?: string
     const url = new URL(String(input));
     const p = url.searchParams;
     calls.push(`${url.host} ${p.get('titles') ?? p.get('gsrsearch') ?? url.pathname}`);
-    if (url.host === 'upload.example') return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/jpeg' } });
     if (opts.busy) return json({ error: { code: 'cirrussearch-too-busy-error' } });
     if (url.host === 'en.wikipedia.org') return json({ query: { pages: opts.article ? [opts.article] : [{ title: p.get('titles'), missing: true }] } });
     if (p.get('titles')) return json({ query: { pages: opts.lead ? [info(opts.lead)] : [] } });
@@ -61,6 +60,15 @@ describe('ImageService', () => {
     fakeWeb({ article: { title: 'Steam locomotive', pageprops: { page_image_free: 'Mallard.jpg', wikibase_item: 'Q171043' } }, lead: 'Mallard' });
     const img = await new mod.ImageService().resolve('steam locomotive india', 'Steam locomotive');
     expect(img?.title).toBe('Mallard');
+  });
+
+  it('answers with the public address, without downloading the picture, and remembers it', async () => {
+    const calls = fakeWeb({ article: { title: 'Red panda', pageprops: { page_image_free: 'Panda.jpg' } }, lead: 'Panda' });
+    expect((await new mod.ImageService().resolve('red panda', 'Red panda'))?.url).toBe('https://upload.example/Panda.jpg');
+    expect(calls.some((c) => c.startsWith('upload.example'))).toBe(false);
+    const asked = calls.length;
+    expect((await new mod.ImageService().resolve('red panda', 'Red panda'))?.title).toBe('Panda');
+    expect(calls.length).toBe(asked); // another copy of the server reads the saved answer
   });
 
   it('skips an unsuitable lead picture and takes one tagged as depicting the subject', async () => {

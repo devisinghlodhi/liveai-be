@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { BoardImage } from '@liveai/protocol';
-import { env } from '../config/env.js';
 import { DiskFileStore, FILE_STORE, type FileStore } from '../storage/file-store.js';
 
-const INDEX = 'images/index.json';
-/** Bump when the way pictures are chosen changes: older answers are looked up again (files already saved are reused). */
-const INDEX_VERSION = 2;
+/** Bump when the way pictures are chosen or saved changes: older answers are looked up again. */
+const ANSWER_VERSION = 3;
 /** Wikimedia asks automated clients for a descriptive User-Agent; a generic one, no personal details. */
 const UA = 'AIVisualTutor/0.1 (local learning app; images from Wikimedia Commons)';
 const COMMONS = 'https://commons.wikimedia.org/w/api.php';
@@ -21,15 +19,15 @@ const MIME_OK = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml
 /** Pictures a learner should not meet unasked: graphic, medical-gore or adult content, judged by the title. */
 const UNSUITABLE = /autops|dissect|cadaver|corpse|dead body|gore|wound|injur|surgery|surgical|blood|lesion|necrop|execution|nude|naked|nsfw|sexual|porn|erotic|lingerie/i;
 const MISS_RETRY_MS = 24 * 3600 * 1000;
-const MAX_BYTES = 4 * 1024 * 1024;
+/** Pictures on Commons are sometimes renamed or deleted: look an answer up again after a month. */
+const HIT_RETRY_MS = 30 * 24 * 3600 * 1000;
 /** Wikimedia rate-limits anonymous clients: send one request at a time, at least this far apart. */
 const REQUEST_GAP_MS = 250;
 /** In a plain keyword search, this share of the subject words must appear in the picture's title or description. */
 const KEYWORD_MATCH = 0.6;
-export const IMAGE_FILE_RE = /^[a-f0-9]{24}\.(jpg|png|webp)$/;
 
-type IndexEntry = { at: number; image: BoardImage | null };
-type IndexFile = { v: number; entries: Record<string, IndexEntry>; blocked: Record<string, string[]> };
+/** What was found for one subject and phrase, and the pictures flagged as wrong for it. */
+type Answer = { v: number; at: number; image: BoardImage | null; blocked: string[] };
 type Candidate = { page: CommonsPage; info: NonNullable<CommonsPage['imageinfo']>[number] };
 
 /**
@@ -39,83 +37,66 @@ type Candidate = { page: CommonsPage; info: NonNullable<CommonsPage['imageinfo']
  *   2. Commons pictures tagged as depicting it (structured data, P180),
  *   3. a keyword search, kept only when most of the subject's words are in the picture's title or description.
  * Otherwise no picture: the board shows the teacher's icon, since no picture beats a wrong one. A picture the
- * learner flags as wrong is never used again for that subject. Copies are kept in the data dir, so replays work
- * offline and Commons is asked once per subject.
+ * learner flags as wrong is never used again for that subject. Only the answer is kept, so Commons is asked once
+ * per subject; the browser loads the picture itself from its public address.
  */
 @Injectable()
 export class ImageService {
   private readonly log = new Logger(ImageService.name);
-  private index: IndexFile = { v: INDEX_VERSION, entries: {}, blocked: {} };
   private inflight = new Map<string, Promise<BoardImage | null>>();
   /** Requests to Wikimedia queue here, one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
   /** After a 429, no requests until this time (Retry-After). */
   private coolUntil = 0;
 
-  private loaded = false;
-
   constructor(@Optional() @Inject(FILE_STORE) private readonly store: FileStore = new DiskFileStore()) {}
 
-  /** Read the index once; hosted, every time, since another copy of the server may have added to it. */
-  private async load() {
-    if (this.loaded && !env.remoteDb) return;
-    this.loaded = true;
-    try {
-      const bytes = await this.store.read(INDEX);
-      const saved = bytes ? (JSON.parse(bytes.toString('utf8')) as Partial<IndexFile>) : null;
-      // an index from an older way of choosing is dropped (its answers may be wrong); flags are kept
-      if (saved?.v === INDEX_VERSION) this.index = { v: INDEX_VERSION, entries: saved.entries ?? {}, blocked: saved.blocked ?? {} };
-    } catch {
-      /* start empty */
-    }
-  }
-
-  async file(name: string): Promise<Buffer | null> {
-    return IMAGE_FILE_RE.test(name) ? this.store.read(`images/${name}`) : null;
-  }
-
-  async resolve(query: string, subject?: string): Promise<BoardImage | null> {
-    await this.load();
+  resolve(query: string, subject?: string): Promise<BoardImage | null> {
     const key = keyOf(query, subject);
-    const hit = this.index.entries[key];
-    if (hit && (hit.image ? await this.file(hit.image.file) : Date.now() - hit.at < MISS_RETRY_MS)) return hit.image;
     let p = this.inflight.get(key);
     if (!p) {
-      // only a real answer is remembered: a failed search (Commons busy, offline) is tried again next time
-      p = this.find(query.trim(), subject?.trim(), new Set(this.index.blocked[key] ?? []))
-        .then(
-          async (image) => {
-            await this.load();
-            this.index.entries[key] = { at: Date.now(), image };
-            await this.save();
-            return image;
-          },
-          (e: Error) => {
-            this.log.warn(`image search failed for "${key}": ${e.message}`);
-            return null;
-          },
-        )
-        .finally(() => this.inflight.delete(key));
+      p = this.answer(key, query, subject).finally(() => this.inflight.delete(key));
       this.inflight.set(key, p);
     }
     return p;
   }
 
+  private async answer(key: string, query: string, subject?: string): Promise<BoardImage | null> {
+    const saved = await this.read(key);
+    if (saved && Date.now() - saved.at < (saved.image ? HIT_RETRY_MS : MISS_RETRY_MS)) return saved.image;
+    const blocked = saved?.blocked ?? [];
+    try {
+      const image = await this.find(query.trim(), subject?.trim(), new Set(blocked));
+      await this.write(key, { v: ANSWER_VERSION, at: Date.now(), image, blocked });
+      return image;
+    } catch (e) {
+      // only a real answer is remembered: a failed search (Commons busy, offline) is tried again next time
+      this.log.warn(`image search failed for "${key}": ${(e as Error).message}`);
+      return saved?.image ?? null;
+    }
+  }
+
   /** The learner says this picture is wrong for this subject: never use it for it again, and find the next best. */
   async report(query: string, subject: string | undefined, source: string): Promise<BoardImage | null> {
-    await this.load();
     const key = keyOf(query, subject);
-    const blocked = new Set(this.index.blocked[key] ?? []);
+    const blocked = new Set((await this.read(key))?.blocked);
     blocked.add(source);
-    this.index.blocked[key] = [...blocked].slice(-50);
-    delete this.index.entries[key];
-    await this.save();
+    await this.write(key, { v: ANSWER_VERSION, at: 0, image: null, blocked: [...blocked].slice(-50) });
     this.log.log(`picture flagged as wrong for "${key}": ${source}`);
     return this.resolve(query, subject);
   }
 
-  private save() {
-    return this.store.write(INDEX, Buffer.from(JSON.stringify(this.index)));
+  private async read(key: string): Promise<Answer | null> {
+    try {
+      const saved = JSON.parse((await this.store.read(answerFile(key)))?.toString('utf8') ?? 'null') as Answer | null;
+      return saved?.v === ANSWER_VERSION ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private write(key: string, answer: Answer) {
+    return this.store.write(answerFile(key), Buffer.from(JSON.stringify(answer)));
   }
 
   private async find(query: string, subject: string | undefined, blocked: Set<string>): Promise<BoardImage | null> {
@@ -195,11 +176,10 @@ export class ImageService {
         this.coolUntil = Date.now() + Math.min(600, Number(res.headers.get('retry-after')) || 60) * 1000;
         throw new Error(`${url.host} 429 rate limited`);
       }
-      await new Promise((r) => setTimeout(r, REQUEST_GAP_MS));
       return res;
     };
     const p = this.queue.then(run, run);
-    this.queue = p.catch(() => undefined);
+    this.queue = p.catch(() => undefined).then(() => new Promise((r) => setTimeout(r, REQUEST_GAP_MS)));
     return p;
   }
 
@@ -213,19 +193,14 @@ export class ImageService {
     return json;
   }
 
-  /** The first suitable candidate, downloaded and credited. */
-  private async pick(list: Candidate[], blocked: Set<string>): Promise<BoardImage | null> {
+  /** The first suitable candidate, with its public address and credit. */
+  private pick(list: Candidate[], blocked: Set<string>): BoardImage | null {
     for (const { page, info } of list) {
       if (!suitable(page, info) || blocked.has(info.descriptionurl ?? page.title)) continue;
-      const saved = await this.download(info.thumburl!).catch((e: Error) => {
-        if (/429/.test(e.message)) throw e; // rate limited: a failure, not "no picture"
-        return null;
-      });
-      if (!saved) continue;
       const license = plain(info.extmetadata?.LicenseShortName?.value);
       const named = [plain(info.extmetadata?.Artist?.value), plain(info.extmetadata?.Credit?.value)].find((x) => /\p{L}{2}/u.test(x));
       return {
-        file: saved.file,
+        url: info.thumburl!,
         width: info.thumbwidth ?? info.width ?? 0,
         height: info.thumbheight ?? info.height ?? 0,
         title: page.title.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, ''),
@@ -235,19 +210,9 @@ export class ImageService {
     }
     return null;
   }
-
-  private async download(src: string): Promise<{ file: string } | null> {
-    const res = await this.polite(new URL(src), 12000);
-    const type = res.headers.get('content-type') ?? '';
-    const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : type.includes('jpeg') ? 'jpg' : null;
-    if (!res.ok || !ext) return null;
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_BYTES) return null;
-    const file = `${createHash('sha1').update(src).digest('hex').slice(0, 24)}.${ext}`;
-    await this.store.write(`images/${file}`, bytes);
-    return { file };
-  }
 }
+
+const answerFile = (key: string) => `images/answers/${createHash('sha1').update(key).digest('hex')}.json`;
 
 const IMAGE_INFO = {
   prop: 'imageinfo',

@@ -1,7 +1,5 @@
-import { Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
-import type { Response } from 'express';
-import { Public } from '../auth/auth.js';
 import { ImageService } from './image.service.js';
 
 const query = z.string().trim().min(2).max(120);
@@ -23,19 +21,5 @@ export class ImageController {
   @HttpCode(200)
   async report(@Body({ schema: reportBody }) body: z.infer<typeof reportBody>) {
     return { image: await this.images.report(body.q, body.subject, body.source) };
-  }
-
-  /**
-   * The cached picture files. Public, so an <img> can load them (it cannot send the local token): they are
-   * openly licensed pictures, and only hash-named files from the image folder are served.
-   */
-  @Public()
-  @Get('file/:name')
-  async file(@Param('name') name: string, @Res() res: Response) {
-    const bytes = await this.images.file(name);
-    if (!bytes) throw new NotFoundException();
-    res.setHeader('cache-control', 'public, max-age=31536000, immutable');
-    res.type(name.split('.').pop()!);
-    res.end(bytes);
   }
 }

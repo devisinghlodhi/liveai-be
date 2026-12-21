@@ -250,8 +250,8 @@ export declare const imageProps: z.ZodObject<{
 }, z.core.$strip>;
 /** A picture the server found for an image component. */
 export interface BoardImage {
-    /** File name under the API's /images/file/. */
-    file: string;
+    /** Its public address on Wikimedia, loaded by the browser directly. */
+    url: string;
     width: number;
     height: number;
     title: string;
