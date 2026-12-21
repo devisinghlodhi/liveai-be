@@ -13,6 +13,7 @@ uses the SQLite file and asks for no password.
    | `TURSO_DATABASE_URL` | the database URL |
    | `TURSO_AUTH_TOKEN` | the database token |
    | `APP_PASSWORD` | the password you will sign in with, 12 characters or more |
+   | `PUBLIC_DEMO` | instead of `APP_PASSWORD`: `true` turns sign-in off. Every visitor can then use your AI credit, change settings, replace or remove the API keys and delete lessons |
    | `APP_SECRET` | the output of `openssl rand -hex 32` |
    | `WEB_ORIGINS` | the web app's address, e.g. `https://liveai-fe.vercel.app` |
 
@@ -20,7 +21,7 @@ uses the SQLite file and asks for no password.
    password, secret or database is missing.
 3. **Web app.** In the `liveai-fe` project set `NEXT_PUBLIC_API_URL` to the API's address and redeploy: the value is
    built in, so changing it needs a new deploy.
-4. **First visit.** Sign in, open Settings, pick the teacher and voice, and paste their API keys. They are stored
+4. **First visit.** Sign in (unless it is a public demo), open Settings, pick the teacher and voice, and paste their API keys. They are stored
    encrypted with `APP_SECRET`; if you change it, enter them again.
 
 ## What is different online

@@ -13,7 +13,7 @@ const file = join(env.dataDir, 'local-token');
  * password set there is no such token and people sign in.
  */
 export const localToken: string = (() => {
-  if (env.appPassword) return '';
+  if (env.appPassword || env.publicDemo) return '';
   if (existsSync(file)) {
     const t = readFileSync(file, 'utf8').trim();
     if (t.length >= 32) return t;
@@ -54,6 +54,7 @@ export class LocalTokenGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(ctx: ExecutionContext): boolean {
+    if (env.publicDemo) return true;
     if (this.reflector.getAllAndOverride<boolean>('public', [ctx.getHandler(), ctx.getClass()])) return true;
     const req = ctx.switchToHttp().getRequest<{ headers: Record<string, string | undefined> }>();
     const auth = req.headers.authorization ?? '';

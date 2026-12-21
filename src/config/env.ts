@@ -24,6 +24,8 @@ export const env = {
 
   /** Sign-in: with a password set, the web app asks for it; without one, only this computer can use the API. */
   appPassword: process.env.APP_PASSWORD ?? '',
+  /** Hosted without any sign-in: every visitor can use everything, on your AI credit. Ignored on your own computer. */
+  publicDemo: hosted && process.env.PUBLIC_DEMO === 'true',
   /** Signs sign-ins and encrypts saved API keys when hosted. */
   appSecret: process.env.APP_SECRET ?? '',
   ttsCacheMaxBytes: Number(process.env.TTS_CACHE_MAX_BYTES ?? 2 * 1024 ** 3),
@@ -46,12 +48,12 @@ export const env = {
 };
 
 /** What must be set before the API may be reachable from the internet. Empty when all is well. */
-export function configProblems(e: Pick<typeof env, 'hosted' | 'remoteDb' | 'appPassword' | 'appSecret'>): string[] {
+export function configProblems(e: Pick<typeof env, 'hosted' | 'remoteDb' | 'publicDemo' | 'appPassword' | 'appSecret'>): string[] {
   const out: string[] = [];
   if (e.hosted && !e.remoteDb) out.push('TURSO_DATABASE_URL is not set: a hosted copy has no disk to keep the database on');
-  if (e.hosted && !e.appPassword) out.push('APP_PASSWORD is not set: anyone could use the API and spend your credit');
-  if (e.appPassword && e.appPassword.length < 12) out.push('APP_PASSWORD must have at least 12 characters');
-  if (e.appPassword && e.appSecret.length < 32) out.push('APP_SECRET must have at least 32 characters (openssl rand -base64 32)');
+  if (e.hosted && !e.appPassword && !e.publicDemo) out.push('APP_PASSWORD is not set: anyone could use the API and spend your credit (set PUBLIC_DEMO=true if you want that)');
+  if (e.appPassword && !e.publicDemo && e.appPassword.length < 12) out.push('APP_PASSWORD must have at least 12 characters');
+  if ((e.hosted || e.appPassword) && e.appSecret.length < 32) out.push('APP_SECRET must have at least 32 characters (openssl rand -base64 32)');
   return out;
 }
 const problems = configProblems(env);

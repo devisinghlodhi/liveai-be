@@ -43,12 +43,14 @@ describe('sign-in (hosted)', () => {
   });
 
   it('refuses to start hosted without a password, secret and database', () => {
-    const ok = { hosted: true, remoteDb: true, appPassword: 'a long test password', appSecret: 'x'.repeat(32) };
+    const ok = { hosted: true, remoteDb: true, publicDemo: false, appPassword: 'a long test password', appSecret: 'x'.repeat(32) };
     expect(configProblems(ok)).toEqual([]);
     expect(configProblems({ ...ok, appPassword: '' })).toHaveLength(1);
+    expect(configProblems({ ...ok, appPassword: '', publicDemo: true })).toEqual([]);
+    expect(configProblems({ ...ok, appPassword: '', appSecret: '', publicDemo: true })).toHaveLength(1);
     expect(configProblems({ ...ok, appPassword: 'short' })).toHaveLength(1);
     expect(configProblems({ ...ok, appSecret: 'short' })).toHaveLength(1);
     expect(configProblems({ ...ok, remoteDb: false })).toHaveLength(1);
-    expect(configProblems({ hosted: false, remoteDb: false, appPassword: '', appSecret: '' })).toEqual([]);
+    expect(configProblems({ hosted: false, remoteDb: false, publicDemo: false, appPassword: '', appSecret: '' })).toEqual([]);
   });
 });

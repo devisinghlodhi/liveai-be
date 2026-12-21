@@ -1,7 +1,8 @@
-import { Body, Controller, Delete, Get, NotFoundException, Param, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Put, Query } from '@nestjs/common';
 import { settingsPatchSchema, type SettingsPatch } from '@liveai/protocol';
 import { z } from 'zod';
 import { Public } from '../auth/auth.js';
+import { env } from '../config/env.js';
 import { LlmRegistry } from '../llm/llm.registry.js';
 import { GenerationsRepository } from '../storage/generations.repository.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
@@ -68,7 +69,11 @@ export class ApiController {
   }
 
   @Put('settings')
-  saveSettings(@Body({ schema: settingsPatchSchema }) patch: SettingsPatch) {
+  async saveSettings(@Body({ schema: settingsPatchSchema }) patch: SettingsPatch) {
+    // the saved OpenAI key is sent to this address: a visitor could point it at their own server and collect it
+    if (env.publicDemo && patch.openaiBaseUrl !== undefined && patch.openaiBaseUrl !== (await this.settings.get()).openaiBaseUrl) {
+      throw new ForbiddenException('The API address cannot be changed on a public demo');
+    }
     return this.settings.update(patch);
   }
 

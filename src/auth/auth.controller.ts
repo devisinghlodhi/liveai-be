@@ -17,7 +17,7 @@ export class AuthController {
   @Public()
   @Get('status')
   status() {
-    return { password: !!env.appPassword };
+    return { password: !!env.appPassword && !env.publicDemo };
   }
 
   /** Five wrong passwords pause signing in for five minutes. Counted in the database, so for all server copies. */
