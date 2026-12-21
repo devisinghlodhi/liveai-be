@@ -10,16 +10,16 @@ const reportBody = z.object({ q: query, subject, source: z.string().trim().min(5
 export class ImageController {
   constructor(private readonly images: ImageService) {}
 
-  /** A picture for a board subject and search phrase, or { image: null } when none suitable was found. */
+  /** Pictures for a board subject and search phrase, best first; none when nothing suitable was found. */
   @Get('resolve')
   async resolve(@Query('q', { schema: query }) q: string, @Query('subject', { schema: subject }) s?: string) {
-    return { image: await this.images.resolve(q, s || undefined) };
+    return { images: await this.images.resolve(q, s || undefined) };
   }
 
-  /** The learner flags a picture as wrong for this subject: it is never used for it again; answers the next best. */
+  /** The learner flags a picture as wrong for this subject: it is never used for it again; answers what is left. */
   @Post('report')
   @HttpCode(200)
   async report(@Body({ schema: reportBody }) body: z.infer<typeof reportBody>) {
-    return { image: await this.images.report(body.q, body.subject, body.source) };
+    return { images: await this.images.report(body.q, body.subject, body.source) };
   }
 }
