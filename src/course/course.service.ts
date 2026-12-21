@@ -143,9 +143,10 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(new LlmError('timeout', 'suggestions timed out')), firstLineTimeout(provider, SUGGEST_TIMEOUT_MS));
     const started = Date.now();
+    let usedModel = quickModel ?? lessonModel;
     let text = '';
     try {
-      for await (const d of provider.stream({ system: this.prompts.suggestSystem(), messages: [{ role: 'user', content: this.prompts.suggest(r.topic, r.language) }], model: quickModel ?? lessonModel, signal: abort.signal, sessionKey: 'suggest', maxTokens: 600 })) {
+      for await (const d of provider.stream({ system: this.prompts.suggestSystem(), messages: [{ role: 'user', content: this.prompts.suggest(r.topic, r.language) }], model: quickModel ?? lessonModel, signal: abort.signal, sessionKey: 'suggest', maxTokens: 600 }, (u) => void (usedModel = u.model ?? usedModel))) {
         text += d;
         if (text.length > 6000) break;
       }
@@ -154,7 +155,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
       return { suggestions: [] };
     } finally {
       clearTimeout(timer);
-      void this.usage.record({ provider: provider.id, model: quickModel ?? lessonModel, kind: 'suggest', totalMs: Date.now() - started, promptChars: r.topic.length });
+      void this.usage.record({ provider: provider.id, model: usedModel, kind: 'suggest', totalMs: Date.now() - started, promptChars: r.topic.length });
     }
     for (const candidate of scanObjects(text.replace(/\n/g, ' ')).objects) {
       const parsed = parseWithRepair(candidate, true);
@@ -393,6 +394,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
     };
 
     let retried = false;
+    let usedModel = lessonModel;
     try {
       for (;;) {
         if (abort.signal.aborted) throw new LlmError('aborted', 'aborted', false);
@@ -409,6 +411,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
             { system: this.prompts.plannerSystem(), messages: [{ role: 'user', content: user }], model: lessonModel, signal: attempt.signal, sessionKey: s.id, maxTokens: 16000 },
             (u) => {
               if (u.ttftMs !== undefined) ttftMs ??= u.ttftMs;
+              if (u.model) usedModel = u.model;
               usage = { inputTokens: u.inputTokens ?? usage.inputTokens, outputTokens: u.outputTokens ?? usage.outputTokens };
             },
           );
@@ -450,7 +453,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
 
     void this.usage.record({
       provider: provider.id,
-      model: lessonModel,
+      model: usedModel,
       kind: o.kind,
       ttftMs,
       totalMs: Date.now() - started,

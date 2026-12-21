@@ -296,6 +296,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
             { system: this.prompts.system(), messages: [{ role: 'user', content: user }], model, signal: attemptAbort.signal, sessionKey: s.id },
             (u) => {
               if (u.ttftMs !== undefined && ttftMs === undefined) ttftMs = u.ttftMs;
+              if (u.model) model = u.model;
               usage = { inputTokens: u.inputTokens ?? usage.inputTokens, outputTokens: u.outputTokens ?? usage.outputTokens };
             },
           );
@@ -378,7 +379,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     const isAside = intent === 'aside' || intent === 'chat';
     if (!isAside || o.kind !== 'followup') {
       const status = ended ? 'complete' : 'incomplete';
-      await this.lessons.update(lessonId, { status, ...(ended ? { durationMs: await this.estimateDuration(lessonId) } : {}) });
+      await this.lessons.update(lessonId, { status, ...(model !== o.model ? { model } : {}), ...(ended ? { durationMs: await this.estimateDuration(lessonId) } : {}) });
       if (ended) await this.noteCovered(lessonId);
     }
     if (o.kind === 'followup' && isAside) {

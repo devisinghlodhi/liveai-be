@@ -1,6 +1,14 @@
+import { Logger } from '@nestjs/common';
 import { classifyHttpError, delay, LlmError, type LLMProvider, type LlmRequest, type LlmUsage } from '../llm.types.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+/** Answers when the chosen model is overloaded: small, and quick to start when the bigger models queue. */
+export const GEMINI_FALLBACK = 'gemini-3.5-flash-lite';
+/** How long the chosen model may stay silent before the fallback takes over (Pro models start slower). */
+const patienceMs = (model: string) => (/pro/i.test(model) ? 30_000 : 15_000);
+/** After a model was busy, go straight to the fallback for this long, then give it another chance. */
+const BUSY_MS = 5 * 60_000;
 
 /** Waits before asking again when Google is overloaded (503) or can't be reached. */
 const RETRY_DELAYS_MS = [1500, 4000];
@@ -43,6 +51,8 @@ export class GeminiProvider implements LLMProvider {
   readonly id = 'gemini' as const;
   /** At busy times Gemini queues a request for 30-40 s before its first token: cancelling earlier only loses the place. */
   readonly firstLineTimeoutMs = 60_000;
+  private readonly log = new Logger('Gemini');
+  private readonly busyUntil = new Map<string, number>();
 
   constructor(
     private readonly apiKey: () => string,
@@ -74,27 +84,63 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
-  /** Send the request, asking again when Google is overloaded or unreachable. Nothing has been streamed yet, so this is safe. */
-  private async open(url: string, init: RequestInit & { signal: AbortSignal }): Promise<Response> {
+  /**
+   * Send the request, asking again when Google is unreachable, or overloaded and there is no other model to turn to.
+   * Nothing has been streamed yet, so this is safe.
+   */
+  private async open(url: string, init: RequestInit & { signal: AbortSignal }, retryBusy: boolean): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       let error: LlmError;
+      let busy = false;
       try {
         const res = await fetch(url, init);
         if (res.ok) return res;
+        busy = res.status >= 500;
         error = classifyHttpError(await httpError(res));
       } catch (e) {
         error = classifyHttpError(e);
       }
-      if (init.signal.aborted || error.code !== 'unavailable' || attempt >= RETRY_DELAYS_MS.length) throw error;
+      if (init.signal.aborted || error.code !== 'unavailable' || (busy && !retryBusy) || attempt >= RETRY_DELAYS_MS.length) throw error;
       await delay(RETRY_DELAYS_MS[attempt], init.signal);
     }
   }
 
+  /** The chosen model; if it is busy or stays silent, GEMINI_FALLBACK answers instead. Never switches once text has arrived. */
   async *stream(req: LlmRequest, onUsage?: (u: LlmUsage) => void): AsyncIterable<string> {
-    const key = this.apiKey();
-    if (!key) throw new LlmError('auth', 'No Gemini API key: add one in Settings', false);
     const model = req.model || this.defaultModel();
     const started = Date.now();
+    if (model !== GEMINI_FALLBACK && (this.busyUntil.get(model) ?? 0) <= started) {
+      const attempt = new AbortController();
+      let silent = false;
+      let answered = false;
+      const timer = setTimeout(() => {
+        silent = true;
+        attempt.abort();
+      }, patienceMs(model));
+      try {
+        for await (const text of this.streamModel(model, { ...req, signal: AbortSignal.any([req.signal, attempt.signal]) }, started, false, onUsage)) {
+          answered = true;
+          clearTimeout(timer);
+          yield text;
+        }
+        this.busyUntil.delete(model);
+        return;
+      } catch (e) {
+        const busy = silent || (e instanceof LlmError && e.code === 'unavailable');
+        if (answered || req.signal.aborted || !busy) throw e;
+        this.busyUntil.set(model, Date.now() + BUSY_MS);
+        this.log.warn(`${model} is ${silent ? 'not answering' : 'unavailable'}; using ${GEMINI_FALLBACK} for the next ${BUSY_MS / 60_000} minutes`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (model !== GEMINI_FALLBACK) onUsage?.({ model: GEMINI_FALLBACK });
+    yield* this.streamModel(GEMINI_FALLBACK, req, started, true, onUsage);
+  }
+
+  private async *streamModel(model: string, req: LlmRequest, started: number, retryBusy: boolean, onUsage?: (u: LlmUsage) => void): AsyncIterable<string> {
+    const key = this.apiKey();
+    if (!key) throw new LlmError('auth', 'No Gemini API key: add one in Settings', false);
     let first = true;
     try {
       const thinking = thinkingConfig(model);
@@ -108,7 +154,7 @@ export class GeminiProvider implements LLMProvider {
           generationConfig: { maxOutputTokens: (req.maxTokens ?? 8000) + 8000, ...(thinking ? { thinkingConfig: thinking } : {}) },
         }),
         signal: req.signal,
-      });
+      }, retryBusy);
       if (!res.body) throw new LlmError('unavailable', 'Gemini sent an empty answer');
 
       const decoder = new TextDecoder();

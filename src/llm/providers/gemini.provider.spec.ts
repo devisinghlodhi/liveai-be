@@ -1,5 +1,5 @@
 import { firstLineTimeout } from '../llm.types.js';
-import { GeminiProvider, thinkingConfig } from './gemini.provider.js';
+import { GEMINI_FALLBACK, GeminiProvider, thinkingConfig } from './gemini.provider.js';
 
 const sse = (chunks: object[]) =>
   new Response(
@@ -66,7 +66,7 @@ describe('GeminiProvider', () => {
     expect(await p.health()).toMatchObject({ ok: true });
   });
 
-  it('asks again when Google is overloaded, then streams the answer', async () => {
+  it('the fallback itself asks again when Google is overloaded, then streams the answer', async () => {
     vi.useFakeTimers();
     try {
       const fetchMock = vi
@@ -75,7 +75,7 @@ describe('GeminiProvider', () => {
         .mockRejectedValueOnce(new TypeError('fetch failed'))
         .mockResolvedValueOnce(sse([{ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }]));
       vi.stubGlobal('fetch', fetchMock);
-      const p = new GeminiProvider(() => 'k', () => 'gemini-3.8-flash');
+      const p = new GeminiProvider(() => 'k', () => GEMINI_FALLBACK);
       const run = (async () => {
         let text = '';
         for await (const t of p.stream({ system: '', messages: [{ role: 'user', content: 'x' }], signal: new AbortController().signal })) text += t;
@@ -96,5 +96,65 @@ describe('GeminiProvider', () => {
     const p = new GeminiProvider(() => 'k', () => 'm');
     expect(firstLineTimeout(p, 20_000)).toBe(60_000);
     expect(firstLineTimeout(p, 90_000)).toBe(90_000);
+  });
+
+  describe('fallback to Flash-Lite', () => {
+    const busy = () => new Response(JSON.stringify({ error: { code: 503, message: 'high demand' } }), { status: 503 });
+    const answer = (text: string) => sse([{ candidates: [{ content: { parts: [{ text }] } }] }]);
+    const isLite = (url: unknown) => String(url).includes(GEMINI_FALLBACK);
+    async function ask(p: GeminiProvider, signal = new AbortController().signal) {
+      let text = '';
+      let model: string | undefined;
+      for await (const t of p.stream({ system: '', messages: [{ role: 'user', content: 'x' }], signal }, (u) => (model = u.model ?? model))) text += t;
+      return { text, model };
+    }
+    /** A request that never answers, until it is aborted. */
+    const hang = (init: RequestInit) => new Promise<Response>((_, no) => init.signal!.addEventListener('abort', () => no(new DOMException('This operation was aborted', 'AbortError'))));
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it('switches at once when the model is busy, stays switched for a while, then tries it again', async () => {
+      let up = false;
+      const fetchMock = vi.fn(async (url: string) => (isLite(url) ? answer('lite') : up ? answer('flash') : busy()));
+      vi.stubGlobal('fetch', fetchMock);
+      const p = new GeminiProvider(() => 'k', () => 'gemini-3.8-flash');
+      expect(await ask(p)).toEqual({ text: 'lite', model: GEMINI_FALLBACK });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      up = true;
+      expect((await ask(p)).text).toBe('lite');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(await ask(p)).toEqual({ text: 'flash', model: undefined });
+    });
+
+    it('switches when the model stays silent', async () => {
+      vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => (isLite(url) ? Promise.resolve(answer('lite')) : hang(init))));
+      const run = ask(new GeminiProvider(() => 'k', () => 'gemini-3.8-flash'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await run).text).toBe('lite');
+    });
+
+    it('does not switch for a wrong key, or when the learner cancels', async () => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ error: { code: 400, message: 'API key not valid' } }), { status: 400 }));
+      vi.stubGlobal('fetch', fetchMock);
+      await expect(ask(new GeminiProvider(() => 'k', () => 'gemini-3.8-flash'))).rejects.toMatchObject({ code: 'auth' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const cancelled = vi.fn((_url: string, init: RequestInit) => hang(init));
+      vi.stubGlobal('fetch', cancelled);
+      const abort = new AbortController();
+      const run = expect(ask(new GeminiProvider(() => 'k', () => 'gemini-3.8-flash'), abort.signal)).rejects.toMatchObject({ code: 'aborted' });
+      await vi.advanceTimersByTimeAsync(10);
+      abort.abort();
+      await run;
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not switch in the middle of an answer', async () => {
+      const fetchMock = vi.fn(async () => sse([{ candidates: [{ content: { parts: [{ text: 'half' }] } }] }, { error: { code: 503, message: 'overloaded' } }]));
+      vi.stubGlobal('fetch', fetchMock);
+      await expect(ask(new GeminiProvider(() => 'k', () => 'gemini-3.8-flash'))).rejects.toMatchObject({ code: 'unavailable' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

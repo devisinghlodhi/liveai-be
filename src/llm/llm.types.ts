@@ -14,6 +14,8 @@ export interface LlmUsage {
   inputTokens?: number;
   outputTokens?: number;
   ttftMs?: number;
+  /** The model that is answering, when it isn't the one asked for (a busy model's stand-in). */
+  model?: string;
 }
 
 export interface LLMProvider {
