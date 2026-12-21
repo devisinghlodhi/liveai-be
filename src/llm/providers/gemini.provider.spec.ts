@@ -1,4 +1,5 @@
-import { GeminiProvider } from './gemini.provider.js';
+import { firstLineTimeout } from '../llm.types.js';
+import { GeminiProvider, thinkingConfig } from './gemini.provider.js';
 
 const sse = (chunks: object[]) =>
   new Response(
@@ -63,5 +64,37 @@ describe('GeminiProvider', () => {
     const p = new GeminiProvider(() => 'k', () => 'gemini-3.8-flash');
     expect(await p.models()).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash']);
     expect(await p.health()).toMatchObject({ ok: true });
+  });
+
+  it('asks again when Google is overloaded, then streams the answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } }), { status: 503 }))
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(sse([{ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }]));
+      vi.stubGlobal('fetch', fetchMock);
+      const p = new GeminiProvider(() => 'k', () => 'gemini-3.8-flash');
+      const run = (async () => {
+        let text = '';
+        for await (const t of p.stream({ system: '', messages: [{ role: 'user', content: 'x' }], signal: new AbortController().signal })) text += t;
+        return text;
+      })();
+      await vi.runAllTimersAsync();
+      expect(await run).toBe('ok');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('thinks as little as the model allows and gets more time for its first line', () => {
+    expect(thinkingConfig('gemini-3.8-flash')).toEqual({ thinkingLevel: 'LOW' });
+    expect(thinkingConfig('gemini-2.5-flash')).toEqual({ thinkingBudget: 1024 });
+    expect(thinkingConfig('gemini-flash-latest')).toBeUndefined();
+    const p = new GeminiProvider(() => 'k', () => 'm');
+    expect(firstLineTimeout(p, 20_000)).toBe(60_000);
+    expect(firstLineTimeout(p, 90_000)).toBe(90_000);
   });
 });

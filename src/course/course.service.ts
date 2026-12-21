@@ -27,7 +27,7 @@ import { env } from '../config/env.js';
 import { LessonService } from '../lesson/lesson.service.js';
 import { SessionService, type Generation, type Sink, type TutorSession } from '../lesson/session.service.js';
 import { LlmRegistry } from '../llm/llm.registry.js';
-import { LlmError, delay } from '../llm/llm.types.js';
+import { firstLineTimeout, LlmError, delay } from '../llm/llm.types.js';
 import { PLANNER_VERSION, PromptBuilder, type ClassContext } from '../llm/prompt.builder.js';
 import { CoursesRepository } from '../storage/courses.repository.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
@@ -141,7 +141,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
   async suggest(r: SuggestRequest): Promise<FocusSuggestions> {
     const { provider, quickModel, lessonModel } = await this.llm.current();
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(new LlmError('timeout', 'suggestions timed out')), SUGGEST_TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(new LlmError('timeout', 'suggestions timed out')), firstLineTimeout(provider, SUGGEST_TIMEOUT_MS));
     const started = Date.now();
     let text = '';
     try {
@@ -403,7 +403,7 @@ export class CourseService implements OnApplicationBootstrap, OnApplicationShutd
         // a plan's first line can take longer than a lesson's: double the usual first-line timeout
         const watchdog = setTimeout(() => {
           if (!proc.stats.valid) attempt.abort(new LlmError('timeout', 'No plan from the model in time'));
-        }, env.firstLineTimeoutMs * 2);
+        }, firstLineTimeout(provider, env.firstLineTimeoutMs * 2));
         try {
           const stream = provider.stream(
             { system: this.prompts.plannerSystem(), messages: [{ role: 'user', content: user }], model: lessonModel, signal: attempt.signal, sessionKey: s.id, maxTokens: 16000 },

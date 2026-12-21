@@ -1,6 +1,20 @@
-import { classifyHttpError, LlmError, type LLMProvider, type LlmRequest, type LlmUsage } from '../llm.types.js';
+import { classifyHttpError, delay, LlmError, type LLMProvider, type LlmRequest, type LlmUsage } from '../llm.types.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+/** Waits before asking again when Google is overloaded (503) or can't be reached. */
+const RETRY_DELAYS_MS = [1500, 4000];
+
+/**
+ * The least thinking each model family offers. Gemini thinks at medium by default, which delays the first
+ * line; a lesson is already guided step by step by its prompt. Aliases and unknown names keep their default.
+ */
+export function thinkingConfig(model: string): object | undefined {
+  const version = Number(/^gemini-(\d+(?:\.\d+)?)/.exec(model)?.[1] ?? 0);
+  if (version >= 3) return { thinkingLevel: 'LOW' };
+  if (version === 2.5) return { thinkingBudget: 1024 };
+  return undefined;
+}
 
 interface GeminiChunk {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
@@ -27,6 +41,8 @@ async function httpError(res: Response): Promise<Error> {
 /** Google Gemini through its own REST API (streamGenerateContent over SSE), with the key saved in Settings or GEMINI_API_KEY. */
 export class GeminiProvider implements LLMProvider {
   readonly id = 'gemini' as const;
+  /** At busy times Gemini queues a request for 30-40 s before its first token: cancelling earlier only loses the place. */
+  readonly firstLineTimeoutMs = 60_000;
 
   constructor(
     private readonly apiKey: () => string,
@@ -58,6 +74,22 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
+  /** Send the request, asking again when Google is overloaded or unreachable. Nothing has been streamed yet, so this is safe. */
+  private async open(url: string, init: RequestInit & { signal: AbortSignal }): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      let error: LlmError;
+      try {
+        const res = await fetch(url, init);
+        if (res.ok) return res;
+        error = classifyHttpError(await httpError(res));
+      } catch (e) {
+        error = classifyHttpError(e);
+      }
+      if (init.signal.aborted || error.code !== 'unavailable' || attempt >= RETRY_DELAYS_MS.length) throw error;
+      await delay(RETRY_DELAYS_MS[attempt], init.signal);
+    }
+  }
+
   async *stream(req: LlmRequest, onUsage?: (u: LlmUsage) => void): AsyncIterable<string> {
     const key = this.apiKey();
     if (!key) throw new LlmError('auth', 'No Gemini API key: add one in Settings', false);
@@ -65,18 +97,19 @@ export class GeminiProvider implements LLMProvider {
     const started = Date.now();
     let first = true;
     try {
-      const res = await fetch(`${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+      const thinking = thinkingConfig(model);
+      const res = await this.open(`${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: req.system }] },
           contents: req.messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
           // thinking tokens count against the output budget, so leave room for both
-          generationConfig: { maxOutputTokens: (req.maxTokens ?? 8000) + 8000 },
+          generationConfig: { maxOutputTokens: (req.maxTokens ?? 8000) + 8000, ...(thinking ? { thinkingConfig: thinking } : {}) },
         }),
         signal: req.signal,
       });
-      if (!res.ok || !res.body) throw await httpError(res);
+      if (!res.body) throw new LlmError('unavailable', 'Gemini sent an empty answer');
 
       const decoder = new TextDecoder();
       let buf = '';

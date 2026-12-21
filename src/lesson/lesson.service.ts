@@ -14,7 +14,7 @@ import {
 } from '@liveai/protocol';
 import { env } from '../config/env.js';
 import { LlmRegistry } from '../llm/llm.registry.js';
-import { LlmError, type LLMProvider } from '../llm/llm.types.js';
+import { firstLineTimeout, LlmError, type LLMProvider } from '../llm/llm.types.js';
 import { PROMPT_VERSION, PromptBuilder } from '../llm/prompt.builder.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
 import { SettingsService } from '../storage/settings.service.js';
@@ -290,7 +290,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
         // watchdog: no valid line within the timeout -> abort
         const watchdog = setTimeout(() => {
           if (emitted === 0 && !target?.processor.stats.valid) attemptAbort.abort(new LlmError('timeout', 'No valid output from the model in time'));
-        }, env.firstLineTimeoutMs);
+        }, firstLineTimeout(o.provider, env.firstLineTimeoutMs));
         try {
           const stream = o.provider.stream(
             { system: this.prompts.system(), messages: [{ role: 'user', content: user }], model, signal: attemptAbort.signal, sessionKey: s.id },
@@ -416,7 +416,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
   toServerError(e: LlmError, provider: string, lessonId: string, partial: boolean): ServerError {
     switch (e.code) {
       case 'usage_limit':
-        return { code: 'usage_limit', message: 'Claude usage limit reached; switch provider or wait.', retryable: true, action: 'switch_provider', lessonId };
+        return { code: 'usage_limit', message: provider === 'claude-agent-sdk' || provider === 'anthropic-api' ? 'Claude usage limit reached; switch provider or wait.' : `${provider} usage limit reached; switch provider or wait.`, retryable: true, action: 'switch_provider', lessonId };
       case 'auth':
         return { code: 'auth', message: `${provider}: ${e.message}`, retryable: false, action: 'switch_provider', lessonId };
       case 'unavailable':

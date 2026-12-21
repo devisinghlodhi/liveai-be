@@ -18,6 +18,8 @@ export interface LlmUsage {
 
 export interface LLMProvider {
   id: LlmProviderId;
+  /** Patience for the first line, when the service is slower to start than the default allows (see firstLineTimeout). */
+  readonly firstLineTimeoutMs?: number;
   /** Raw text deltas. Usage (if known) is reported through `onUsage`. */
   stream(req: LlmRequest, onUsage?: (u: LlmUsage) => void): AsyncIterable<string>;
   health(): Promise<{ ok: boolean; configured: boolean; detail?: string }>;
@@ -36,6 +38,11 @@ export class LlmError extends Error {
   ) {
     super(message);
   }
+}
+
+/** How long to wait for this provider's first line. FIRST_LINE_TIMEOUT_MS can raise it, never shorten a provider's own. */
+export function firstLineTimeout(provider: LLMProvider, base: number): number {
+  return Math.max(base, provider.firstLineTimeoutMs ?? 0);
 }
 
 /** Map an HTTP-ish error from an SDK to an LlmError. */
