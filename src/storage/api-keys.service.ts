@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { API_KEY_IDS, type ApiKeyId, type ApiKeyStatus } from '@liveai/protocol';
 import { env } from '../config/env.js';
+import { learner, LOCAL_LEARNER } from '../learner/learner.js';
 import { PrismaService } from './prisma.service.js';
 
 interface Sealed {
@@ -14,7 +15,7 @@ interface Sealed {
   updatedAt: string;
 }
 
-/** The .env fallback for each key. */
+/** The .env fallback for each key, on your own computer only: online, those are not the visitor's keys. */
 const ENV_KEYS: Record<ApiKeyId, () => string> = {
   anthropic: () => env.anthropicApiKey,
   'openai-compatible': () => env.openaiCompatibleApiKey,
@@ -23,33 +24,36 @@ const ENV_KEYS: Record<ApiKeyId, () => string> = {
   elevenlabs: () => env.elevenlabsApiKey,
 };
 
-const rowKey = (id: ApiKeyId) => `apiKey.${id}`;
+const rowKey = (id: ApiKeyId) => (learner().id === LOCAL_LEARNER ? `apiKey.${id}` : `apiKey.${id}:${learner().id}`);
 
 /**
- * API keys saved from Settings. Encrypted (AES-256-GCM) with a key file kept beside the database
+ * The asking learner's API keys, saved from Settings. Encrypted (AES-256-GCM) with a key file kept beside the database
  * (data/secret.key, readable by the owner only; hosted: derived from APP_SECRET), so a copied database alone doesn't reveal them.
  * Keys are never returned to the browser and never logged: callers get the value, the UI gets a status.
  */
 @Injectable()
 export class ApiKeysService implements OnModuleInit {
   private readonly log = new Logger('ApiKeys');
-  private readonly saved = new Map<ApiKeyId, { value: string; updatedAt: string }>();
   private secret: Buffer | null = null;
 
   constructor(private readonly db: PrismaService) {}
 
   async onModuleInit() {
-    await this.load();
+    if (!env.browserSpaces) await this.load();
   }
 
-  /** Hosted, another copy of the server may have saved or removed a key: read them again. */
+  /** Read the learner's keys, once per request; call before get() and status(). Hosted, another copy of the server may have changed them. */
   async refresh() {
-    if (env.remoteDb) await this.load();
+    if (env.remoteDb || !learner().keys) await this.load();
   }
 
-  /** The key in use: the one saved in Settings, else the .env one, else ''. */
+  private get saved() {
+    return (learner().keys ??= new Map());
+  }
+
+  /** The key in use: the one saved in Settings, else (on your own computer) the .env one, else ''. */
   get(id: ApiKeyId): string {
-    return this.saved.get(id)?.value || ENV_KEYS[id]() || '';
+    return this.saved.get(id)?.value || (env.browserSpaces ? '' : ENV_KEYS[id]());
   }
 
   status(): ApiKeyStatus[] {
@@ -66,6 +70,7 @@ export class ApiKeysService implements OnModuleInit {
   }
 
   async set(id: ApiKeyId, value: string): Promise<ApiKeyStatus> {
+    await this.refresh();
     const updatedAt = new Date().toISOString();
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.key(), iv);
@@ -77,6 +82,7 @@ export class ApiKeysService implements OnModuleInit {
   }
 
   async remove(id: ApiKeyId): Promise<ApiKeyStatus> {
+    await this.refresh();
     await this.db.setting.deleteMany({ where: { key: rowKey(id) } });
     this.saved.delete(id);
     return this.status().find((s) => s.id === id)!;
@@ -84,15 +90,16 @@ export class ApiKeysService implements OnModuleInit {
 
   private async load() {
     const rows = await this.db.setting.findMany({ where: { key: { in: API_KEY_IDS.map(rowKey) } } });
-    for (const id of API_KEY_IDS) if (!rows.some((r) => r.key === rowKey(id))) this.saved.delete(id);
-    for (const row of rows) {
-      const id = row.key.slice('apiKey.'.length) as ApiKeyId;
+    const saved: NonNullable<ReturnType<typeof learner>['keys']> = (learner().keys = new Map());
+    for (const id of API_KEY_IDS) {
+      const row = rows.find((r) => r.key === rowKey(id));
+      if (!row) continue;
       try {
         const s = row.value as unknown as Sealed;
         const decipher = createDecipheriv('aes-256-gcm', this.key(), Buffer.from(s.iv, 'base64'));
         decipher.setAuthTag(Buffer.from(s.tag, 'base64'));
         const value = Buffer.concat([decipher.update(Buffer.from(s.data, 'base64')), decipher.final()]).toString('utf8');
-        this.saved.set(id, { value, updatedAt: s.updatedAt });
+        saved.set(id, { value, updatedAt: s.updatedAt });
       } catch {
         // the key file changed or the row is damaged: the key has to be entered again
         this.log.warn(`the saved ${id} key could not be read; enter it again in Settings`);

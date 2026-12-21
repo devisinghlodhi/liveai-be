@@ -72,7 +72,7 @@ export class SessionService {
   }
 
   getOrCreate(id: string | undefined, sink: (sessionId: string) => Sink): TutorSession {
-    const sid = id && /^[\w-]{8,64}$/.test(id) ? id : randomUUID();
+    const sid = id && /^[\w-]{8,128}$/.test(id) ? id : randomUUID();
     let s = this.sessions.get(sid);
     if (!s) {
       s = { id: sid, lessonId: null, active: null, sink: sink(sid), lastAskAt: 0 };

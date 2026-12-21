@@ -43,7 +43,8 @@ export const WS = {
     takenOver: 'session.taken_over',
 };
 /* -------------------------------------------------------------- settings */
-export const LLM_PROVIDERS = ['claude-agent-sdk', 'anthropic-api', 'openai-compatible', 'gemini', 'mock'];
+/** `default` is the free teacher: it uses the server's own key, and people cannot choose its model. */
+export const LLM_PROVIDERS = ['default', 'claude-agent-sdk', 'anthropic-api', 'openai-compatible', 'gemini', 'mock'];
 /**
  * API keys the user can save from Settings. Stored encrypted in the database, never sent back to the browser
  * (the API only says whether one is set and its last four characters). A key in liveai-be/.env is the fallback.

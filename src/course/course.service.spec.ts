@@ -123,7 +123,7 @@ describe('CourseService (mock provider)', () => {
     await courses.complete(courseId, 'sec1-c1');
     const d = await courses.detail(courseId);
     const ctx = await (courses as unknown as { classContext: (c: typeof d, id: string) => Promise<Parameters<typeof prompts.classLesson>[0]> }).classContext(d, 'sec1-c3');
-    const p = prompts.classLesson(ctx, { level: 'beginner', language: 'en-IN', speed: 1, topicsCovered: '' });
+    const p = prompts.classLesson(ctx, { level: 'beginner', language: 'en-IN', speed: 1 });
     expect(p).toMatch(/THIS CLASS: 3 of 6, section 1 "First steps"/);
     expect(p).toMatch(/What it is for: Explain and use what it is for/); // c1's recap
     expect(p).toMatch(/\(planned; assume known\)/);

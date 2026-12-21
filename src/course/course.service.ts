@@ -33,6 +33,7 @@ import { GenerationsRepository } from '../storage/generations.repository.js';
 import { hold } from '../tutor/run-context.js';
 import { CoursesRepository } from '../storage/courses.repository.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
+import { classKey, courseKey, ReuseService } from '../storage/reuse.service.js';
 import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
 
@@ -78,6 +79,7 @@ export class CourseService implements OnApplicationShutdown {
     private readonly settings: SettingsService,
     private readonly usage: UsageService,
     private readonly generations: GenerationsRepository,
+    private readonly reuse: ReuseService,
   ) {}
 
   async onApplicationShutdown() {
@@ -98,6 +100,7 @@ export class CourseService implements OnApplicationShutdown {
   }
 
   async remove(id: string) {
+    if (!(await this.courses.get(id))) return;
     for (const p of this.planners.values()) if (p.s.active?.lessonId === id) {
       p.epoch++;
       await this.sessions.stop(p.s, 'cancel');
@@ -111,6 +114,7 @@ export class CourseService implements OnApplicationShutdown {
   async patchClass(courseId: string, classId: string, patch: ClassPatch) {
     await this.requireClass(courseId, classId);
     await this.courses.updateClass(courseId, classId, patch);
+    await this.courses.update(courseId, { matchKey: null }); // the learner's own version now: not for others
     return this.detail(courseId);
   }
 
@@ -133,13 +137,16 @@ export class CourseService implements OnApplicationShutdown {
       await this.sessions.stopWhere({ lessonId: cls.lessonId }, 'cancel');
       await this.lessons.delete(cls.lessonId);
     }
-    await this.courses.updateClass(courseId, classId, { lessonId: null, completedAt: null });
+    await this.courses.updateClass(courseId, classId, { lessonId: null, completedAt: null, rewrite: true });
     return this.detail(courseId);
   }
 
   /** Wizard step 2: a few focus areas for the topic, from the quick model. Never fails: no suggestions on error. */
   async suggest(r: SuggestRequest): Promise<FocusSuggestions> {
     const { provider, quickModel, lessonModel } = await this.llm.current();
+    const shared = provider.id !== 'mock';
+    const saved = shared ? await this.reuse.suggestions(r.topic, r.language) : null;
+    if (saved) return saved;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(new LlmError('timeout', 'suggestions timed out')), firstLineTimeout(provider, SUGGEST_TIMEOUT_MS));
     const started = Date.now();
@@ -160,7 +167,10 @@ export class CourseService implements OnApplicationShutdown {
     for (const candidate of scanObjects(text.replace(/\n/g, ' ')).objects) {
       const parsed = parseWithRepair(candidate, true);
       const ok = parsed.ok && focusSuggestions.safeParse(parsed.value);
-      if (ok && ok.success) return ok.data;
+      if (ok && ok.success) {
+        if (shared && ok.data.suggestions.length) await this.reuse.keepSuggestions(r.topic, r.language, ok.data);
+        return ok.data;
+      }
     }
     return { suggestions: [] };
   }
@@ -171,8 +181,11 @@ export class CourseService implements OnApplicationShutdown {
   async create(s: TutorSession, raw: CourseRequest) {
     const request = courseRequest.parse(raw);
     const { provider, lessonModel } = await this.llm.current();
+    const matchKey = provider.id === 'mock' ? null : courseKey(request);
+    const saved = await this.reuse.copyCourse(matchKey, request);
+    if (saved) return { courseId: saved, saved: true };
     const id = randomUUID();
-    await this.courses.create({ id, request, provider: provider.id, model: lessonModel ?? null, promptVersion: PLANNER_VERSION });
+    await this.courses.create({ id, request, provider: provider.id, model: lessonModel ?? null, promptVersion: PLANNER_VERSION, matchKey });
     this.startOutline(s, id, request, {});
     return { courseId: id };
   }
@@ -185,8 +198,10 @@ export class CourseService implements OnApplicationShutdown {
     for (const cls of d.classes) if (cls.lessonId) await this.lessons.detachFromCourse(cls.lessonId);
     await this.courses.clearPlan(courseId);
     const { provider, lessonModel } = await this.llm.current();
-    await this.courses.update(courseId, { status: 'planning', note: note || null, provider: provider.id, model: lessonModel ?? null, promptVersion: PLANNER_VERSION, skipped: [], reason: null });
-    this.startOutline(s, courseId, this.requestOf(c, note), {});
+    const request = { ...this.requestOf(c), note: note || undefined };
+    // a different plan from here on, so it gets its own origin
+    await this.courses.update(courseId, { originId: randomUUID(), matchKey: provider.id === 'mock' ? null : courseKey(request), status: 'planning', note: note || null, provider: provider.id, model: lessonModel ?? null, promptVersion: PLANNER_VERSION, skipped: [], reason: null });
+    this.startOutline(s, courseId, request, {});
     return { courseId };
   }
 
@@ -206,7 +221,7 @@ export class CourseService implements OnApplicationShutdown {
     const p = this.planners.get(s.id);
     if (p) p.epoch++; // drop queued section runs too
     if (p?.s.active?.lessonId === courseId) await this.sessions.stop(p.s, 'cancel');
-    else await this.sessions.stopWhere({ lessonId: courseId }, 'cancel');
+    else if (await this.courses.get(courseId)) await this.sessions.stopWhere({ lessonId: courseId }, 'cancel');
   }
 
   /** Write one section's classes (when the learner reaches it, or asks). Queued behind other planning. */
@@ -318,6 +333,11 @@ export class CourseService implements OnApplicationShutdown {
     if (d.classes.some((x) => x.sectionId === sectionId)) {
       // already has classes (written by another tab or before a restart)
       await this.courses.updateSection(courseId, sectionId, { status: 'ready' });
+      return;
+    }
+    if (c.provider !== 'mock' && (await this.reuse.copySection(courseId, sectionId))) {
+      await this.courses.updateSection(courseId, sectionId, { status: 'ready' });
+      s.sink.courseStatus?.({ courseId, sectionId, provider: c.provider, state: 'done' });
       return;
     }
     const request = this.requestOf(c);
@@ -514,15 +534,24 @@ export class CourseService implements OnApplicationShutdown {
     }
 
     await this.sessions.stop(s, 'preempt');
-    const lessonId = randomUUID();
-    await this.lessonService.createClassLesson({ lessonId, courseId: course.id, title: cls.title, language: course.language });
-    await this.courses.updateClass(course.id, cls.id, { lessonId });
+    const { lessonId, saved } = await this.startClassLesson(course, cls);
+    if (saved) return { ok: true, lessonId, mode: 'cached' };
     const user = this.prompts.classLesson(await this.classContext(course, cls.id), await this.settings.profile());
     const run = this.lessonService.runClass(s, { lessonId, user }).catch((e) => this.log.error(`class generation failed: ${(e as Error).stack ?? e}`));
     hold(run);
     this.running.add(run);
     void run.finally(() => this.running.delete(run));
     return { ok: true, lessonId, mode: 'generating' };
+  }
+
+  /** The lesson row for a class about to be taught: a copy of the same class if someone has had it, else a new one to write. */
+  private async startClassLesson(course: CourseDetail, cls: CourseDetail['classes'][number], lessonId: string = randomUUID()): Promise<{ lessonId: string; saved: boolean }> {
+    const [{ provider }, row, c] = await Promise.all([this.llm.current(), this.courses.getClass(course.id, cls.id), this.courses.get(course.id)]);
+    const matchKey = classKey(c?.originId ?? course.id, cls);
+    const saved = provider.id !== 'mock' && !row?.rewrite && !!(await this.reuse.copyLesson(matchKey, { id: lessonId, courseId: course.id }));
+    if (!saved) await this.lessonService.createClassLesson({ lessonId, courseId: course.id, title: cls.title, language: course.language, matchKey });
+    await this.courses.updateClass(course.id, cls.id, { lessonId, rewrite: false });
+    return { lessonId, saved };
   }
 
   /** The player is near the end of a class: generate the next one in the background (one ahead, at most one at a time). */
@@ -552,8 +581,10 @@ export class CourseService implements OnApplicationShutdown {
     };
     pf.ghost = { id: `${s.id}:prefetch`, lessonId: null, active: null, sink: fwd, lastAskAt: 0 };
     this.prefetches.set(s.id, pf);
-    await this.lessonService.createClassLesson({ lessonId, courseId, title: next.title, language: course.language });
-    await this.courses.updateClass(courseId, next.id, { lessonId });
+    if ((await this.startClassLesson(course, next, lessonId)).saved) {
+      this.prefetches.delete(s.id);
+      return { ok: true, classId: next.id, section };
+    }
     const user = this.prompts.classLesson(await this.classContext(course, next.id), await this.settings.profile());
     this.log.log(`prefetching "${next.title}"`);
     hold(

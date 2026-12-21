@@ -19,6 +19,7 @@ import { PROMPT_VERSION, PromptBuilder } from '../llm/prompt.builder.js';
 import { GenerationsRepository } from '../storage/generations.repository.js';
 import { hold } from '../tutor/run-context.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
+import { lessonKey, ReuseService } from '../storage/reuse.service.js';
 import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
 import { SessionService, type Generation, type TutorSession } from './session.service.js';
@@ -46,6 +47,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     private readonly usage: UsageService,
     private readonly sessions: SessionService,
     private readonly generations: GenerationsRepository,
+    private readonly reuse: ReuseService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -90,7 +92,7 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
 
   async cancel(s: TutorSession, lessonId: string) {
     if (s.active?.lessonId === lessonId) await this.sessions.stop(s, 'cancel');
-    else await this.sessions.stopWhere({ lessonId }, 'cancel');
+    else if (await this.lessons.get(lessonId)) await this.sessions.stopWhere({ lessonId }, 'cancel');
   }
 
   /* ------------------------------------------------------------ flows */
@@ -99,7 +101,11 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     const { provider, lessonModel } = await this.llm.current();
     const settings = await this.settings.get();
     const id = randomUUID();
-    await this.lessons.create({ id, provider: provider.id, model: lessonModel ?? null, promptVersion: PROMPT_VERSION, language: settings.language, title: question.slice(0, 120) });
+    // the mock teacher's lessons are placeholders: neither kept for others nor replaced by real ones
+    const matchKey = provider.id === 'mock' ? null : lessonKey(question, settings.level, settings.language);
+    const saved = await this.reuse.copyLesson(matchKey, { id });
+    if (saved) return this.serveSaved(s, id, question, provider.id, saved, requestId);
+    await this.lessons.create({ id, provider: provider.id, model: lessonModel ?? null, promptVersion: PROMPT_VERSION, language: settings.language, title: question.slice(0, 120), matchKey });
     await this.lessons.addQuestion({ id: randomUUID(), lessonId: id, transcript: question, intent: 'lesson' });
     s.lessonId = id;
     s.sink.status({ state: 'thinking', lessonId: id, provider: provider.id, model: lessonModel, requestId });
@@ -107,10 +113,19 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     await this.generate(s, { lessonId: id, kind: 'lesson', provider, model: lessonModel, user, route: () => ({ lessonId: id, processor: new StreamProcessor({ lessonId: id, expect: 'lesson', log: this.plog(id) }) }) });
   }
 
+  /** Someone asked the same before: play the learner's copy as if it had just been written. */
+  private async serveSaved(s: TutorSession, id: string, question: string, provider: string, events: LessonEvent[], requestId?: string) {
+    await this.lessons.addQuestion({ id: randomUUID(), lessonId: id, transcript: question, intent: 'lesson' });
+    s.lessonId = id;
+    s.sink.status({ state: 'thinking', lessonId: id, provider, requestId });
+    for (const e of events) s.sink.event(e);
+    s.sink.status({ state: 'done', lessonId: id, provider, intent: 'lesson', requestId });
+  }
+
   /** Create the lesson row for a course class, before its generation starts (so the class can link to it). */
-  async createClassLesson(o: { lessonId: string; courseId: string; title: string; language: string }) {
+  async createClassLesson(o: { lessonId: string; courseId: string; title: string; language: string; matchKey: string | null }) {
     const { provider, lessonModel } = await this.llm.current();
-    await this.lessons.create({ id: o.lessonId, provider: provider.id, model: lessonModel ?? null, promptVersion: PROMPT_VERSION, language: o.language, title: o.title.slice(0, 120), kind: 'class', courseId: o.courseId });
+    await this.lessons.create({ id: o.lessonId, provider: provider.id, model: lessonModel ?? null, promptVersion: PROMPT_VERSION, language: o.language, title: o.title.slice(0, 120), kind: 'class', courseId: o.courseId, matchKey: provider.id === 'mock' ? null : o.matchKey });
   }
 
   /** Generate a course class: a normal lesson with a course-aware prompt. Resolves when generation ends. */
@@ -171,7 +186,8 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
           s.sink.event(revise);
           seq++;
         }
-        await this.lessons.update(lessonId, { status: 'generating' });
+        // reshaped by this learner's question: no longer what others asked for
+        await this.lessons.update(lessonId, { status: 'generating', matchKey: null });
         const keep = fromScene ? tl.scenes.slice(0, Math.max(0, tl.scenes.findIndex((x) => x.id === fromScene))).length : existing.sceneCount;
         return { lessonId, processor: new StreamProcessor({ lessonId, startSeq: seq, expect: 'lesson', existing: { ...existing, sceneCount: keep }, log: this.plog(lessonId) }) };
       }
@@ -385,7 +401,6 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     if (!isAside || o.kind !== 'followup') {
       const status = ended ? 'complete' : 'incomplete';
       await this.lessons.update(lessonId, { status, ...(model !== o.model ? { model } : {}), ...(ended ? { durationMs: await this.estimateDuration(lessonId) } : {}) });
-      if (ended) await this.noteCovered(lessonId);
     }
     if (o.kind === 'followup' && isAside) {
       // asides don't change the lesson's own status, unless it was generating before
@@ -420,6 +435,12 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
   }
 
   toServerError(e: LlmError, provider: string, lessonId: string, partial: boolean): ServerError {
+    // the free teacher runs on the server's key: its account details are not the visitor's business
+    if (provider === 'default' && (e.code === 'usage_limit' || e.code === 'auth' || e.code === 'unavailable')) {
+      this.log.warn(`free teacher: ${e.code}: ${e.message}`);
+      const message = e.code === 'usage_limit' ? 'The free teacher has reached its limit for now. Try again later, or add your own API key in Settings.' : 'The free teacher is not available right now. Try again later, or add your own API key in Settings.';
+      return { code: e.code, message, retryable: e.code !== 'auth', action: 'switch_provider', lessonId };
+    }
     switch (e.code) {
       case 'usage_limit':
         return { code: 'usage_limit', message: provider === 'claude-agent-sdk' || provider === 'anthropic-api' ? 'Claude usage limit reached; switch provider or wait.' : `${provider} usage limit reached; switch provider or wait.`, retryable: true, action: 'switch_provider', lessonId };
@@ -439,11 +460,6 @@ export class LessonService implements OnApplicationBootstrap, OnApplicationShutd
     const words = events.reduce((a, e) => a + (e.t === 'step' ? (e.say ?? e.narration).split(/\s+/).length : 0), 0);
     const steps = events.filter((e) => e.t === 'step').length;
     return Math.round((words / 2.8) * 1000 + steps * 600);
-  }
-
-  private async noteCovered(lessonId: string) {
-    const tl = buildTimeline(await this.lessons.events(lessonId));
-    if (tl.start && tl.end) await this.settings.addCoveredTopic(tl.start.title, tl.end.summary);
   }
 }
 

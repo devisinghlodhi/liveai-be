@@ -1,8 +1,9 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
-import { LLM_PROVIDERS, type LlmProviderId, type ProviderHealth } from '@liveai/protocol';
+import { DEFAULT_SETTINGS, LLM_PROVIDERS, type LlmProviderId, type ProviderHealth } from '@liveai/protocol';
 import { ApiKeysService } from '../storage/api-keys.service.js';
 import { SettingsService } from '../storage/settings.service.js';
 import { env } from '../config/env.js';
+import { learner } from '../learner/learner.js';
 import { LlmError, type LLMProvider } from './llm.types.js';
 import { AnthropicApiProvider } from './providers/anthropic-api.provider.js';
 import { GeminiProvider } from './providers/gemini.provider.js';
@@ -27,28 +28,31 @@ const hostedAgentSdk: LLMProvider = {
 export class LlmRegistry implements OnApplicationShutdown {
   private readonly log = new Logger('Llm');
   private readonly providers: Record<LlmProviderId, LLMProvider>;
-  private settingsSnapshot = { lessonModel: 'claude-sonnet-5-5', openaiBaseUrl: '', openaiModel: '', geminiModel: '', mockDelayMs: 250 };
 
   constructor(
     private readonly settings: SettingsService,
     private readonly keys: ApiKeysService,
   ) {
+    // one provider serves everyone: it reads the settings and key of the learner whose request is running
+    const s = () => learner().settings ?? DEFAULT_SETTINGS;
     this.providers = {
-      'claude-agent-sdk': agentSdk ? new agentSdk.ClaudeAgentSdkProvider(() => this.settingsSnapshot.lessonModel) : hostedAgentSdk,
-      'anthropic-api': new AnthropicApiProvider(() => keys.get('anthropic'), () => this.settingsSnapshot.lessonModel),
-      'openai-compatible': new OpenAICompatibleProvider(() => ({ baseURL: this.settingsSnapshot.openaiBaseUrl, model: this.settingsSnapshot.openaiModel }), () => keys.get('openai-compatible')),
-      gemini: new GeminiProvider(() => keys.get('gemini'), () => this.settingsSnapshot.geminiModel),
-      mock: new MockProvider(() => this.settingsSnapshot.mockDelayMs),
+      default: new GeminiProvider(() => env.geminiApiKey, () => env.defaultGeminiModel, 'default'),
+      'claude-agent-sdk': agentSdk ? new agentSdk.ClaudeAgentSdkProvider(() => s().lessonModel) : hostedAgentSdk,
+      'anthropic-api': new AnthropicApiProvider(() => keys.get('anthropic'), () => s().lessonModel),
+      'openai-compatible': new OpenAICompatibleProvider(() => ({ baseURL: s().openaiBaseUrl, model: s().openaiModel }), () => keys.get('openai-compatible')),
+      gemini: new GeminiProvider(() => keys.get('gemini'), () => s().geminiModel),
+      mock: new MockProvider(() => s().mockDelayMs),
     };
   }
 
   /** The selected provider and the models to use for lessons and quick answers. */
   async current(): Promise<{ provider: LLMProvider; lessonModel?: string; quickModel?: string }> {
     const [s] = await Promise.all([this.settings.get(), this.keys.refresh()]);
-    this.settingsSnapshot = s;
     const provider = this.providers[s.llmProvider];
     if (s.llmProvider === 'openai-compatible') return { provider, lessonModel: s.openaiModel, quickModel: s.openaiModel };
     if (s.llmProvider === 'gemini') return { provider, lessonModel: s.geminiModel, quickModel: s.geminiModel };
+    // its model is the server's choice: the server pays
+    if (s.llmProvider === 'default') return { provider, lessonModel: env.defaultGeminiModel, quickModel: env.defaultGeminiModel };
     if (s.llmProvider === 'mock') return { provider };
     return { provider, lessonModel: s.lessonModel, quickModel: s.quickModel || s.lessonModel };
   }
@@ -58,8 +62,7 @@ export class LlmRegistry implements OnApplicationShutdown {
   }
 
   async health(): Promise<ProviderHealth[]> {
-    await this.keys.refresh();
-    this.settingsSnapshot = await this.settings.get();
+    await Promise.all([this.settings.get(), this.keys.refresh()]);
     return Promise.all(
       LLM_PROVIDERS.map(async (id) => {
         try {

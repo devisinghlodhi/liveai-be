@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   askPayload,
   cancelPayload,
@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { CourseService } from '../course/course.service.js';
 import { LessonService } from '../lesson/lesson.service.js';
 import { SessionService, type TutorSession } from '../lesson/session.service.js';
+import { learner } from '../learner/learner.js';
 import { LessonsRepository } from '../storage/lessons.repository.js';
 import { runContext } from './run-context.js';
 
@@ -36,7 +37,8 @@ export class TutorService {
   /** Run one action. Resolves with its answer; longer work continues in the reply (see hold). */
   async run(sessionId: string, action: string, body: unknown): Promise<Ack> {
     const emit = (event: string) => (data: unknown) => runContext.getStore()?.emit(event, data);
-    const s = this.sessions.getOrCreate(sessionId, () => ({
+    // the browser makes up its session id, so it only counts within its own space
+    const s = this.sessions.getOrCreate(`${learner().id}-${sessionId}`, () => ({
       event: emit(WS.event),
       status: emit(WS.status),
       error: emit(WS.error),
@@ -52,7 +54,10 @@ export class TutorService {
       case WS.continue:
         return act(continuePayload, async (p) => void (await this.lessons.continueLesson(s, p.lessonId)));
       case WS.checkAnswer:
-        return act(checkAnswerPayload, async (p) => void (await this.repo.addQuestion({ id: crypto.randomUUID(), lessonId: p.lessonId, position: { check: p.checkId }, transcript: `[check ${p.checkId}] ${p.answer}`, intent: 'check' })));
+        return act(checkAnswerPayload, async (p) => {
+          if (!(await this.repo.get(p.lessonId))) throw new NotFoundException('Lesson not found');
+          await this.repo.addQuestion({ id: crypto.randomUUID(), lessonId: p.lessonId, position: { check: p.checkId }, transcript: `[check ${p.checkId}] ${p.answer}`, intent: 'check' });
+        });
       case COURSE_WS.create:
         return act(courseCreatePayload, (p) => this.courses.create(s, p.request));
       case COURSE_WS.regenerate:

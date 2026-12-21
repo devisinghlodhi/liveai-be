@@ -20,6 +20,10 @@ model Lesson {
   provider      String
   model         String?
   promptVersion String
+  /// whose library it is in (see src/learner/learner.ts); null: from before spaces, only a source for copies
+  ownerId       String?
+  /// what was asked for, normalised: the same request by someone else gets a copy (see reuse.service.ts)
+  matchKey      String?
   language      String        @default("en")
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -32,6 +36,9 @@ model Lesson {
   course        Course?       @relation(fields: [courseId], references: [id], onDelete: Cascade)
   events        LessonEvent[]
   questions     Question[]
+
+  @@index([ownerId])
+  @@index([matchKey])
 }
 
 model LessonEvent {
@@ -58,6 +65,7 @@ model Question {
   lesson     Lesson?  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
 }
 
+/// No longer used: lessons are shared between learners, so they no longer depend on what one of them has seen.
 model LearnerProfile {
   id            Int      @id @default(1)
   level         String   @default("beginner")
@@ -76,6 +84,7 @@ model Setting {
 
 model UsageLog {
   id           Int      @id @default(autoincrement())
+  ownerId      String?
   provider     String
   model        String?
   kind         String   @default("lesson")
@@ -118,11 +127,20 @@ model Course {
   model         String?
   promptVersion String
   lastClassId   String?
+  ownerId       String?
+  /// null when it must not be copied (the learner edited it)
+  matchKey      String?
+  /// the course whose plan this is; copies of one plan share it, so they can share classes too
+  originId      String?
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
   sections      CourseSection[]
   classes       CourseClass[]
   lessons       Lesson[]
+
+  @@index([ownerId])
+  @@index([matchKey])
+  @@index([originId])
 }
 
 model CourseSection {
@@ -161,6 +179,8 @@ model CourseClass {
   /// lesson_end summary, copied when the class is completed (context for later classes)
   summary     Json?
   removed     Boolean   @default(false)
+  /// the learner asked for it to be written again: don't serve a copy
+  rewrite     Boolean   @default(false)
   completedAt DateTime?
   course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
 

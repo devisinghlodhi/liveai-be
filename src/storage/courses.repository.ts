@@ -14,20 +14,24 @@ import type {
   SectionEvent,
   SectionState,
 } from '@liveai/protocol';
+import { learner } from '../learner/learner.js';
 import { PrismaService } from './prisma.service.js';
 
 const arr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
-/** Courses, their sections and classes. A class's lesson lives in the Lesson table. */
+/** The asking learner's courses, their sections and classes. A class's lesson lives in the Lesson table. */
 @Injectable()
 export class CoursesRepository {
   constructor(private readonly db: PrismaService) {}
 
-  create(data: { id: string; request: CourseRequest; provider: string; model: string | null; promptVersion: string }) {
+  create(data: { id: string; request: CourseRequest; provider: string; model: string | null; promptVersion: string; matchKey: string | null }) {
     const r = data.request;
     return this.db.course.create({
       data: {
         id: data.id,
+        ownerId: learner().id,
+        originId: data.id,
+        matchKey: data.matchKey,
         title: r.topic.slice(0, 120),
         topic: r.topic,
         goal: r.goal || null,
@@ -49,16 +53,16 @@ export class CoursesRepository {
   }
 
   get(id: string) {
-    return this.db.course.findUnique({ where: { id } });
+    return this.db.course.findFirst({ where: { id, ownerId: learner().id } });
   }
 
-  async update(id: string, data: Partial<{ title: string; description: string; example: string | null; status: CourseStatus; skipped: string[]; reason: string | null; lastClassId: string; provider: string; model: string | null; promptVersion: string; note: string | null }>) {
-    await this.db.course.updateMany({ where: { id }, data });
+  async update(id: string, data: Partial<{ title: string; description: string; example: string | null; status: CourseStatus; skipped: string[]; reason: string | null; lastClassId: string; provider: string; model: string | null; promptVersion: string; note: string | null; matchKey: string | null; originId: string }>) {
+    await this.db.course.updateMany({ where: { id, ownerId: learner().id }, data });
   }
 
   async delete(id: string) {
     // sections, classes and the classes' lessons cascade
-    await this.db.course.deleteMany({ where: { id } });
+    await this.db.course.deleteMany({ where: { id, ownerId: learner().id } });
   }
 
   async addSection(courseId: string, ev: SectionEvent) {
@@ -73,7 +77,7 @@ export class CoursesRepository {
   }
 
   getSection(courseId: string, id: string) {
-    return this.db.courseSection.findUnique({ where: { courseId_id: { courseId, id } } });
+    return this.db.courseSection.findFirst({ where: { courseId, id, course: { ownerId: learner().id } } });
   }
 
   /** Classes are ordered by section, then by position in the section (sections are written in any order). */
@@ -99,10 +103,10 @@ export class CoursesRepository {
   }
 
   getClass(courseId: string, id: string) {
-    return this.db.courseClass.findUnique({ where: { courseId_id: { courseId, id } } });
+    return this.db.courseClass.findFirst({ where: { courseId, id, course: { ownerId: learner().id } } });
   }
 
-  async updateClass(courseId: string, id: string, data: Partial<{ title: string; removed: boolean; lessonId: string | null; summary: string[]; completedAt: Date | null }>) {
+  async updateClass(courseId: string, id: string, data: Partial<{ title: string; removed: boolean; lessonId: string | null; summary: string[]; completedAt: Date | null; rewrite: boolean }>) {
     await this.db.courseClass.updateMany({ where: { courseId, id }, data });
   }
 
@@ -112,6 +116,7 @@ export class CoursesRepository {
 
   async list(): Promise<CourseSummary[]> {
     const rows = await this.db.course.findMany({
+      where: { ownerId: learner().id },
       orderBy: { updatedAt: 'desc' },
       include: { classes: { where: { removed: false }, select: { minutes: true, completedAt: true } }, sections: { select: { minutes: true, status: true } } },
     });
@@ -124,8 +129,8 @@ export class CoursesRepository {
   }
 
   async detail(id: string): Promise<CourseDetail | null> {
-    const r = await this.db.course.findUnique({
-      where: { id },
+    const r = await this.db.course.findFirst({
+      where: { id, ownerId: learner().id },
       include: { sections: { orderBy: { order: 'asc' } }, classes: { where: { removed: false }, orderBy: { order: 'asc' } } },
     });
     if (!r) return null;

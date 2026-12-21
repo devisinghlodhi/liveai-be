@@ -24,8 +24,9 @@ it('starts under a launcher that takes over listen()', async () => {
   server!.listen(0, '127.0.0.1');
   await once(server!, 'listening');
   const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
-  const preflight = await fetch(`${url}/settings`, { method: 'OPTIONS', headers: { origin: 'https://web.example', 'access-control-request-method': 'GET' } });
+  const preflight = await fetch(`${url}/settings`, { method: 'OPTIONS', headers: { origin: 'https://web.example', 'access-control-request-method': 'GET', 'access-control-request-headers': 'x-learner' } });
   expect(preflight.headers.get('access-control-allow-origin')).toBe('https://web.example');
-  expect((await fetch(`${url}/settings`)).status).toBe(200);
+  expect(preflight.headers.get('access-control-allow-headers')).toContain('x-learner');
+  expect((await fetch(`${url}/settings`, { headers: { 'x-learner': 'v'.repeat(43) } })).status).toBe(200);
   server!.close();
 }, 20_000);

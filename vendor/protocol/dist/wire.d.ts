@@ -97,7 +97,8 @@ export declare const WS: {
     readonly error: "error";
     readonly takenOver: "session.taken_over";
 };
-export declare const LLM_PROVIDERS: readonly ["claude-agent-sdk", "anthropic-api", "openai-compatible", "gemini", "mock"];
+/** `default` is the free teacher: it uses the server's own key, and people cannot choose its model. */
+export declare const LLM_PROVIDERS: readonly ["default", "claude-agent-sdk", "anthropic-api", "openai-compatible", "gemini", "mock"];
 /**
  * API keys the user can save from Settings. Stored encrypted in the database, never sent back to the browser
  * (the API only says whether one is set and its last four characters). A key in liveai-be/.env is the fallback.
@@ -161,6 +162,7 @@ export declare function teachingLanguage(code: string | null | undefined): Teach
 export declare function languageFamily(code: string | null | undefined): LanguageFamily;
 export declare const settingsSchema: z.ZodObject<{
     llmProvider: z.ZodEnum<{
+        default: "default";
         "claude-agent-sdk": "claude-agent-sdk";
         "anthropic-api": "anthropic-api";
         "openai-compatible": "openai-compatible";
@@ -209,6 +211,7 @@ export declare const settingsSchema: z.ZodObject<{
 export type Settings = z.infer<typeof settingsSchema>;
 export declare const settingsPatchSchema: z.ZodObject<{
     llmProvider: z.ZodOptional<z.ZodEnum<{
+        default: "default";
         "claude-agent-sdk": "claude-agent-sdk";
         "anthropic-api": "anthropic-api";
         "openai-compatible": "openai-compatible";

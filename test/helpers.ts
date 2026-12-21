@@ -19,12 +19,12 @@ export interface RunMessage {
 }
 
 /** Posts an action to /tutor/run and reads its streamed reply. */
-export function runAction(url: string, token: string, sessionId: string, action: string, payload: unknown) {
+export function runAction(url: string, token: string, sessionId: string, action: string, payload: unknown, headers: Record<string, string> = {}) {
   const messages: RunMessage[] = [];
   let acked!: (d: Record<string, unknown>) => void;
   const ack = new Promise<Record<string, unknown>>((r) => (acked = r));
   const done = (async () => {
-    const res = await fetch(`${url}/tutor/run`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ sessionId, action, payload }) });
+    const res = await fetch(`${url}/tutor/run`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify({ sessionId, action, payload }) });
     if (!res.ok) throw new Error(`run ${res.status}`);
     const decoder = new TextDecoder();
     let buf = '';

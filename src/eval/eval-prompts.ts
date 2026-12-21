@@ -35,6 +35,7 @@ const model = opt('model') ?? (providerId === 'claude-agent-sdk' || providerId =
 const n = Math.min(QUESTIONS.length, Number(opt('n') ?? (providerId === 'mock' ? QUESTIONS.length : 3)));
 
 const providers: Record<LlmProviderId, () => LLMProvider> = {
+  default: () => new GeminiProvider(() => env.geminiApiKey, () => model ?? env.defaultGeminiModel, 'default'),
   mock: () => new MockProvider(() => 0),
   'claude-agent-sdk': () => new ClaudeAgentSdkProvider(() => model ?? 'claude-sonnet-5-5'),
   'anthropic-api': () => new AnthropicApiProvider(() => env.anthropicApiKey, () => model ?? 'claude-sonnet-5-5'),
@@ -68,7 +69,7 @@ function danglingCues(raw: string): number {
 async function main() {
   const provider = providers[providerId]();
   const prompts = new PromptBuilder();
-  const profile = { level: 'beginner', language: 'en-IN', speed: 1, topicsCovered: '' };
+  const profile = { level: 'beginner', language: 'en-IN', speed: 1 };
   console.log(`prompt ${PROMPT_VERSION} · provider ${providerId}${model ? ` · ${model}` : ''} · ${n} question(s) · system prompt ${prompts.system().length} chars\n`);
   const rows: Record<string, string | number>[] = [];
   for (const q of QUESTIONS.slice(0, n)) {

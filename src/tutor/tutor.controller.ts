@@ -2,6 +2,7 @@ import { Body, Controller, Post, Res } from '@nestjs/common';
 import { waitUntil } from '@vercel/functions';
 import type { Response } from 'express';
 import { z } from 'zod';
+import { learner } from '../learner/learner.js';
 import { runContext } from './run-context.js';
 import { TutorService } from './tutor.service.js';
 
@@ -25,6 +26,7 @@ export class TutorController {
 
   @Post('run')
   async run(@Body({ schema: runBody }) body: z.infer<typeof runBody>, @Res() res: Response) {
+    learner(); // refuses a request without one while it can still get an error status
     res.status(200).setHeader('content-type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('cache-control', 'no-store, no-transform');
     res.setHeader('x-accel-buffering', 'no');

@@ -48,7 +48,6 @@ async function httpError(res: Response): Promise<Error> {
 
 /** Google Gemini through its own REST API (streamGenerateContent over SSE), with the key saved in Settings or GEMINI_API_KEY. */
 export class GeminiProvider implements LLMProvider {
-  readonly id = 'gemini' as const;
   /** At busy times Gemini queues a request for 30-40 s before its first token: cancelling earlier only loses the place. */
   readonly firstLineTimeoutMs = 60_000;
   private readonly log = new Logger('Gemini');
@@ -57,6 +56,8 @@ export class GeminiProvider implements LLMProvider {
   constructor(
     private readonly apiKey: () => string,
     private readonly defaultModel: () => string,
+    /** `default`: the free teacher, on the server's key */
+    readonly id: 'gemini' | 'default' = 'gemini',
   ) {}
 
   /** Model ids that can write text, newest names first. */
@@ -73,6 +74,7 @@ export class GeminiProvider implements LLMProvider {
   }
 
   async health() {
+    if (this.id === 'default') return this.freeHealth();
     if (!this.apiKey()) return { ok: false, configured: false, detail: 'Add a Gemini API key below' };
     const model = this.defaultModel();
     try {
@@ -82,6 +84,16 @@ export class GeminiProvider implements LLMProvider {
     } catch (e) {
       return { ok: false, configured: true, detail: classifyHttpError(e).message };
     }
+  }
+
+  /** The key is the server's, so visitors only hear whether it works. */
+  private async freeHealth() {
+    if (!this.apiKey()) return { ok: false, configured: false, detail: 'Not set up on this server' };
+    const ok = await this.models().then(
+      (ids) => ids.includes(this.defaultModel()),
+      (e: Error) => void this.log.warn(`the free teacher is not working: ${e.message}`),
+    );
+    return { ok: !!ok, configured: true, detail: ok ? 'Free, no key needed' : 'Not available right now' };
   }
 
   /**
@@ -140,7 +152,7 @@ export class GeminiProvider implements LLMProvider {
 
   private async *streamModel(model: string, req: LlmRequest, started: number, retryBusy: boolean, onUsage?: (u: LlmUsage) => void): AsyncIterable<string> {
     const key = this.apiKey();
-    if (!key) throw new LlmError('auth', 'No Gemini API key: add one in Settings', false);
+    if (!key) throw new LlmError('auth', this.id === 'default' ? 'The free teacher is not set up on this server' : 'No Gemini API key: add one in Settings', false);
     let first = true;
     try {
       const thinking = thinkingConfig(model);

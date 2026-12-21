@@ -26,6 +26,11 @@ export const env = {
   appPassword: process.env.APP_PASSWORD ?? '',
   /** Hosted without any sign-in: every visitor can use everything, on your AI credit. Ignored on your own computer. */
   publicDemo: hosted && process.env.PUBLIC_DEMO === 'true',
+  /**
+   * Every browser has its own library, courses, settings and keys (see learner.ts). On your own computer there is one
+   * space for all browsers, so clearing one never loses your lessons; BROWSER_SPACES=true separates them there too.
+   */
+  browserSpaces: hosted || process.env.BROWSER_SPACES === 'true',
   /** Signs sign-ins and encrypts saved API keys when hosted. */
   appSecret: process.env.APP_SECRET ?? '',
   ttsCacheMaxBytes: Number(process.env.TTS_CACHE_MAX_BYTES ?? 2 * 1024 ** 3),
@@ -36,7 +41,9 @@ export const env = {
   anthropicApiKeyInEnv: !!process.env.ANTHROPIC_API_KEY,
   openaiCompatibleApiKey: process.env.OPENAI_COMPATIBLE_API_KEY ?? process.env.OPENAI_API_KEY ?? '',
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
+  /** Pays for the free default teacher; on your own computer also the fallback for the Gemini teacher. */
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
+  defaultGeminiModel: process.env.DEFAULT_GEMINI_MODEL || 'gemini-3.8-flash',
   elevenlabsApiKey: process.env.ELEVENLABS_API_KEY ?? '',
   kokoroUrl: (process.env.KOKORO_URL ?? 'http://127.0.0.1:8880').replace(/\/$/, ''),
   whisperUrl: (process.env.WHISPER_URL ?? '').replace(/\/$/, ''),

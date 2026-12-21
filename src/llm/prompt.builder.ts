@@ -36,7 +36,6 @@ export interface Profile {
   level: string;
   language: string;
   speed: number;
-  topicsCovered: string;
 }
 
 export type PromptKind = 'lesson' | 'followup' | 'continue';
@@ -186,7 +185,7 @@ export class PromptBuilder {
           : 'Teach exactly the objectives below. Include one check if it helps.';
     return this.cap([
       'KIND: class',
-      this.profileBlock({ ...profile, level: c.course.level, language: c.course.language, topicsCovered: '' }),
+      this.profileBlock({ ...profile, level: c.course.level, language: c.course.language }),
       `COURSE: "${c.course.title}" (${c.course.depth}, starting level ${c.course.level}${c.course.goal ? `, goal: ${c.course.goal}` : ''}${c.course.focus.length ? `, focus: ${c.course.focus.join(', ')}` : ''})`,
       `THIS CLASS: ${c.cls.number} of ${c.cls.total}, section ${c.cls.sectionNumber} "${c.cls.sectionTitle}"`,
       `CLASS_TITLE: ${c.cls.title}`,
@@ -219,7 +218,6 @@ export class PromptBuilder {
     return [
       `LEARNER: level=${p.level}`,
       this.languageBlock(p.language),
-      p.topicsCovered ? `WHAT THE LEARNER ALREADY KNOWS:\n${p.topicsCovered}` : '',
     ]
       .filter(Boolean)
       .join('\n');

@@ -10,6 +10,12 @@ import { SettingsService } from '../storage/settings.service.js';
 import { UsageService } from '../storage/usage.service.js';
 
 const positionSchema = z.object({ scene: z.string().max(100).optional(), step: z.string().max(100).optional(), chunk: z.number().int().min(0).optional() });
+/** Services a hosted server may call for a visitor. Any address would let them reach whatever the server can. */
+const OPENAI_HOSTS = ['api.openai.com', 'openrouter.ai', 'api.groq.com', 'api.mistral.ai', 'api.deepseek.com', 'api.together.xyz', 'api.x.ai', 'generativelanguage.googleapis.com'];
+function allowedAddress(address: string): boolean {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  return !!url && url.protocol === 'https:' && !url.port && !url.username && OPENAI_HOSTS.includes(url.hostname);
+}
 const idSchema = z.string().min(1).max(64);
 
 @Controller()
@@ -70,9 +76,8 @@ export class ApiController {
 
   @Put('settings')
   async saveSettings(@Body({ schema: settingsPatchSchema }) patch: SettingsPatch) {
-    // the saved OpenAI key is sent to this address: a visitor could point it at their own server and collect it
-    if (env.publicDemo && patch.openaiBaseUrl !== undefined && patch.openaiBaseUrl !== (await this.settings.get()).openaiBaseUrl) {
-      throw new ForbiddenException('The API address cannot be changed on a public demo');
+    if (env.publicDemo && patch.openaiBaseUrl !== undefined && patch.openaiBaseUrl !== (await this.settings.get()).openaiBaseUrl && !allowedAddress(patch.openaiBaseUrl)) {
+      throw new ForbiddenException(`Online, the address must be one of these over https: ${OPENAI_HOSTS.join(', ')}`);
     }
     return this.settings.update(patch);
   }

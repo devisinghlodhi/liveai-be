@@ -13,7 +13,9 @@ uses the SQLite file and asks for no password.
    | `TURSO_DATABASE_URL` | the database URL |
    | `TURSO_AUTH_TOKEN` | the database token |
    | `APP_PASSWORD` | the password you will sign in with, 12 characters or more |
-   | `PUBLIC_DEMO` | instead of `APP_PASSWORD`: `true` turns sign-in off. Every visitor can then use your AI credit, change settings, replace or remove the API keys and delete lessons |
+   | `PUBLIC_DEMO` | instead of `APP_PASSWORD`: `true` turns sign-in off. Everyone who opens the site can use it |
+   | `GEMINI_API_KEY` | pays for the free default teacher, which everyone uses until they add a key of their own. Set a spending cap in Google: there is no limit per visitor. Without it, visitors start with the mock teacher |
+   | `DEFAULT_GEMINI_MODEL` | optional: the free teacher's model (default `gemini-3.8-flash`) |
    | `APP_SECRET` | the output of `openssl rand -hex 32` |
    | `WEB_ORIGINS` | the web app's address, e.g. `https://liveai-fe.vercel.app` |
 
@@ -21,11 +23,15 @@ uses the SQLite file and asks for no password.
    password, secret or database is missing.
 3. **Web app.** In the `liveai-fe` project set `NEXT_PUBLIC_API_URL` to the API's address and redeploy: the value is
    built in, so changing it needs a new deploy.
-4. **First visit.** Sign in (unless it is a public demo), open Settings, pick the teacher and voice, and paste their API keys. They are stored
-   encrypted with `APP_SECRET`; if you change it, enter them again.
+4. **First visit.** Sign in (unless it is a public demo), and ask something. For another teacher or voice, open Settings and paste its API key: it counts for this
+   browser only and is stored encrypted with `APP_SECRET`; if that changes, keys must be entered again.
 
 ## What is different online
 
+- Every browser has its own library, courses, progress, settings and API keys, tied to a random token it keeps. Clearing
+  the browser's data, a private window or another device starts an empty space.
+- A question or course that was already made (same request, language and level) is served from the database as a private
+  copy, without a model call.
 - Claude Code (your subscription) and Kokoro run on your own computer only: use Gemini or a Claude API key, and
   ElevenLabs, OpenAI or the browser's voice.
 - The database starts empty: local lessons and courses are not copied.

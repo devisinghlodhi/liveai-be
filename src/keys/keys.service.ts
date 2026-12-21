@@ -41,7 +41,8 @@ export class KeysService {
     }
   }
 
-  geminiModels() {
+  async geminiModels() {
+    await this.keys.refresh();
     return (this.llm.get('gemini') as GeminiProvider).models().catch(() => [] as string[]);
   }
 
