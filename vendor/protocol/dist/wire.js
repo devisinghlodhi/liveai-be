@@ -120,7 +120,7 @@ export const DEFAULT_SETTINGS = {
     level: 'beginner',
     sttProvider: 'webspeech',
     theme: 'chalkboard',
-    captions: true,
+    captions: false,
     keepPlayingWhenHidden: false,
     prefetchNextClass: true,
     pronunciations: {},
